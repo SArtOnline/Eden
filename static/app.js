@@ -4689,6 +4689,14 @@ function renderStockBoards() {
   if (d.unresolved && d.unresolved.length) {
     hint += ` <b style="color:#f0b90b">没识别出：${d.unresolved.join('、')}</b>`;
   }
+  if (d.ambiguous && d.ambiguous.length) {
+    hint += ' <b style="color:#f0b90b">' + d.ambiguous.map((a) => {
+      const others = (a.candidates || []).filter((c) => c.code !== a.picked)
+        .map((c) => `${c.code} ${c.name}`).join(' / ');
+      return `「${a.token}」匹配到多只，已取 ${a.picked} ${(a.candidates || []).filter((c) => c.code === a.picked).map((c) => c.name)[0] || ''}`
+        + (others ? `；还有 ${others}——要精确请直接写代码` : '');
+    }).join('；') + '</b>';
+  }
   if (locals.length) {
     hint += ` <b style="color:#f0b90b">${locals.map((x) => x.name).join('、')} 在线取板块失败，已用本地快照的行业标签兜底（只有行业一个板块）。</b>`;
   }

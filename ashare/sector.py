@@ -571,13 +571,52 @@ def stock_boards(code: str, name: str = "", ttl: float = 120.0) -> dict:
     return out
 
 
-def resolve_tokens(text: str, limit: int = 20) -> tuple[list[dict], list[str]]:
-    """把「600519, 茅台 五粮液」这类输入解析成 [{code,name}]，返回 (命中, 未识别)。"""
+_ALLNAMES: dict | None = None
+
+
+def all_names(force: bool = False) -> dict:
+    """code → 名称，专给「输入名称找股票」用（合并两张表）。
+
+    1) `data/cache/names.json` —— 全市场名字表（5939 只，行情页搜索也是它）
+    2) `data/cache/snapshot.json` —— 100 只资金快照（`industry_map()` 的来源），同名时以它为准
+
+    旧版 `resolve_tokens` 只查 snapshot，于是 5939 只里只有那 100 只能按名字查到，
+    其余（自选股几乎全部）输入名称一律「没识别出」——这就是「板块资金输入名称查询失败」的根因。
+    两张表都是本地文件，读一次缓存起来；名字统一去掉内部空格（「五 粮 液」「全 聚 德」）。
+    """
+    global _ALLNAMES
+    if _ALLNAMES is not None and not force:
+        return _ALLNAMES
+    out: dict[str, str] = {}
+    try:
+        with open(ds.NAMES_FILE, "r", encoding="utf-8") as f:
+            for c, n in (json.load(f) or {}).items():
+                c, n = str(c or ""), str(n or "")
+                if c and n:
+                    out[c] = _re.sub(r"\s+", "", n)
+    except Exception:  # noqa: BLE001
+        pass
+    for c, m in industry_map().items():
+        nm = _re.sub(r"\s+", "", (m.get("name") or "").strip())
+        if nm and nm != c:
+            out[c] = nm
+    _ALLNAMES = out
+    return out
+
+
+def resolve_tokens(text: str, limit: int = 20) -> tuple[list[dict], list[str], list[dict]]:
+    """把「600519, 茅台 五粮液」这类输入解析成 [{code,name}]，返回 (命中, 未识别, 歧义)。
+
+    名称匹配三级：全等 → 前缀 → 包含（「茅台」靠包含命中「贵州茅台」）。
+    一个词命中多只时（「凯撒」→ 凯撒文化 / 凯撒旅业）仍按「名称最短 → 代码升序」取一只，
+    但候选一起交回去，界面必须把它写出来——不偷偷挑一只当唯一答案。
+    """
     ind = industry_map()
-    names = {c: (m.get("name") or c) for c, m in ind.items()}
+    names = all_names()
     tokens = [t for t in _re.split(r"[\s,，;；、]+", (text or "").strip()) if t]
     hit: list[dict] = []
     miss: list[str] = []
+    amb: list[dict] = []
     seen: set[str] = set()
     for t in tokens[:limit]:
         code = ""
@@ -586,22 +625,30 @@ def resolve_tokens(text: str, limit: int = 20) -> tuple[list[dict], list[str]]:
         elif _re.fullmatch(r"(sh|sz|bj)?\d{6}", t.lower()):
             code = t[-6:]
         else:
-            # 快照里的名字带空格（「五 粮 液」「全 聚 德」），比对前统一去掉空白
             nt = _re.sub(r"\s+", "", t)
-            exact = [c for c, n in names.items() if _re.sub(r"\s+", "", n) == nt]
-            part = [c for c, n in names.items() if nt and nt in _re.sub(r"\s+", "", n)]
-            pick = exact or part
-            if pick:
-                code = sorted(pick, key=lambda c: len(_re.sub(r"\s+", "", names[c])))[0]
+            cand: list[str] = []
+            if nt:
+                exact = [c for c, n in names.items() if n == nt]
+                start = [c for c, n in names.items() if n.startswith(nt)]
+                part = [c for c, n in names.items() if nt in n]
+                cand = exact or start or part
+            if len(cand) > 1:
+                ranked = sorted(set(cand), key=lambda c: (len(names.get(c) or c), c))
+                amb.append({"token": t, "picked": ranked[0],
+                            "candidates": [{"code": c, "name": names.get(c, c)}
+                                           for c in ranked[:6]]})
+                code = ranked[0]
+            elif cand:
+                code = cand[0]
         if not code:
             miss.append(t)
             continue
         if code in seen:
             continue
         seen.add(code)
-        hit.append({"code": code, "name": _re.sub(r"\s+", "", names.get(code, code)),
+        hit.append({"code": code, "name": names.get(code) or code,
                     "industry": (ind.get(code) or {}).get("industry", "")})
-    return hit, miss
+    return hit, miss, amb
 
 
 BOARD_FILTERS = ("all", "core", "narrow", "行业", "概念", "地域", "其他")
@@ -618,9 +665,12 @@ STYLE_PAT = _re.compile(
 
 def of_stocks(text: str, board_filter: str = "all") -> dict:
     """多只股票 → 相关板块（去重聚合 + 按股票分组两种视图的数据一起给）。"""
-    stocks, miss = resolve_tokens(text)
+    stocks, miss, amb = resolve_tokens(text)
     if not stocks:
-        return {"error": "没识别出股票代码或名称，输入如「600519, 五粮液」"}
+        bad = "、".join(miss[:5]) or (text or "").strip()
+        return {"error": (f"没识别出「{bad}」：名称按本地 5939 只名字表（names.json）比对，"
+                          f"对不上就直接写 6 位代码，如 600519"),
+                "unresolved": miss, "ambiguous": amb}
 
     detail: list[dict] = []
     union: dict[str, dict] = {}
@@ -670,7 +720,7 @@ def of_stocks(text: str, board_filter: str = "all") -> dict:
         asof = datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
     return {
         "query": text, "stocks": detail, "rows": rows, "shared": shared,
-        "summary": summary, "unresolved": miss, "asof": asof,
+        "summary": summary, "unresolved": miss, "ambiguous": amb, "asof": asof,
         "source": ("个股所属板块与板块当日涨跌 / 主力净额取自东方财富 slist（spt=3），"
                    "板块类型按「该板块代码出现在东财行业 / 概念 / 地域列表里的哪一个」判定，"
                    "都不在的（HS300_、融资融券、茅指数这类指数 / 风格 / 资金属性板块）标为「其他」。"
