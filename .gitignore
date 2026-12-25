@@ -41,6 +41,7 @@ data/shots/*
 !data/shots/50-自选股同历择时.png
 !data/shots/51-自选股抽签-前x买后y卖.png
 !data/shots/52-自动抽-按中位数排序.png
+!data/shots/53-自动抽-按买入日排序.png
 
 # 系统文件
 .DS_Store

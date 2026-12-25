@@ -1005,25 +1005,44 @@ def api_seasonal_auto():
             b["code"], b["name"] = c, nm
             pool.append(b)
 
-    # 排序按中位数（用户口径）：中位数 → 样本是否够 5 年 → 胜率 → 均值。
-    # 不按签档位、也不按均值——签档位是均值+胜率算出来的，会让"中位数高但被单年暴跌拉成负均值"的组合沉底。
-    items.sort(key=lambda r: (not r.get("ok"),
-                              (r.get("best") or {}).get("n", 0) < 5,
-                              -(r.get("best") or {}).get("median_hold", -999),
-                              -(r.get("best") or {}).get("win_rate", -999),
-                              -(r.get("best") or {}).get("avg_hold", -999)))
-    pool.sort(key=lambda b: (b["n"] < 5, -b["median_hold"], -b["win_rate"], -b["avg_hold"], -b["n"]))
+    # 排序口径两种：
+    #   median（默认）＝ 中位数 → 样本是否够 5 年 → 胜率 → 均值。
+    #     不按签档位、也不按均值——签档位是均值+胜率算出来的，会让"中位数高但被单年暴跌拉成负均值"的组合沉底。
+    #   date ＝ 买入日先后（日子早的在前）→ 同一天再按中位数 → 样本是否够 5 年 → 胜率。
+    #     样本不足 5 年只在本日内沉后，不会打乱日期顺序（否则「按日期排」就不成立）。
+    sort = (request.args.get("sort") or "median").strip().lower()
+    if sort not in ("median", "date"):
+        sort = "median"
+
+    def _k_median(b, ok=True):
+        if not ok or not b:
+            return (1, "9999-99-99", 1, 999.0, 0.0, 999.0)
+        return (0, "", b.get("n", 0) < 5, -b.get("median_hold", -999),
+                -b.get("win_rate", -999), -b.get("avg_hold", -999))
+
+    def _k_date(b, ok=True):
+        if not ok or not b:
+            return (1, "9999-99-99", 1, 999.0, 0.0, 999.0)
+        return (0, b.get("date") or "9999-99-99", b.get("n", 0) < 5,
+                -b.get("median_hold", -999), -b.get("win_rate", -999), 0.0)
+
+    key = _k_date if sort == "date" else _k_median
+    items.sort(key=lambda r: key(r.get("best"), bool(r.get("ok")) and bool(r.get("best"))))
+    pool.sort(key=lambda b: key(b))
 
     okn = sum(1 for r in items if r.get("ok"))
     combos = sum((r.get("scanned") or {}).get("combos", 0) for r in items if r.get("ok"))
+    order = ("排序＝中位数 → 样本是否够 5 年 → 胜率 → 均值"
+             "（不按均值、也不让签档位压过中位数）" if sort == "median" else
+             "排序＝买入日先后（日子早的在前），同一天再按中位数 → 样本是否够 5 年 → 胜率"
+             "（样本不足 5 年只在本日内沉后，不打乱日期顺序）")
     return jsonify({
-        "items": items, "pool": pool[:15],
+        "items": items, "pool": pool, "pool_total": len(pool), "sort": sort,
         "days": days, "ymax": ymax,
         "today": today.strftime("%Y-%m-%d"), "clock": today.strftime("%H:%M"),
         "ok_count": okn, "combos": combos,
         "note": (f"{len(items)} 只票，每只扫未来 {days} 天内的工作日 × 1~{ymax} 个持有天数，"
-                 f"合计 {combos} 个组合；排序＝**中位数** → 样本是否够 5 年 → 胜率 → 均值"
-                 "（不按均值、也不让签档位压过中位数）。"
+                 f"合计 {combos} 个组合；{order}。"
                  "候选日只跳过了周末，没扣法定节假日；都是历史频率，不是预测。"),
     }), 200
 

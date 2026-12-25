@@ -3596,7 +3596,41 @@ $('#seasonalMd').onchange = loadSeasonal;
 
 /* ---------------- 自动抽：未来 N 天 × 持有 y 天，全扫一遍挑签最好的 ---------------- */
 let AUTOPICK_ROWS = [];
+let AUTOPICK_POOL = [];
 let autoPick = '';
+
+const autoSortMode = () => (($('#autoSort') || {}).value || 'median');
+
+/* 与后端 /api/seasonal/auto 的排序键逐条对齐（切换排序只在前端重排，不重扫）：
+   median＝中位数 → 样本是否够 5 年 → 胜率 → 均值
+   date  ＝买入日先后 → 同一天按中位数 → 样本是否够 5 年 → 胜率（样本不足只在本日内沉后，不打乱日期顺序） */
+function autoKey(b, mode, ok) {
+  if (!ok || !b) return [1, '9999-99-99', 1, 999, 0, 999];
+  if (mode === 'date') {
+    return [0, b.date || '9999-99-99', b.n < 5 ? 1 : 0, -b.median_hold, -b.win_rate, 0];
+  }
+  return [0, '', b.n < 5 ? 1 : 0, -b.median_hold, -b.win_rate, -b.avg_hold];
+}
+function cmpKey(a, b) {
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] < b[i]) return -1;
+    if (a[i] > b[i]) return 1;
+  }
+  return 0;
+}
+const sortAutoItems = (rows) => {
+  const m = autoSortMode();
+  return rows.slice().sort((x, y) => cmpKey(autoKey(x.best, m, x.ok), autoKey(y.best, m, y.ok)));
+};
+const sortAutoPool = (pool) => {
+  const m = autoSortMode();
+  return pool.slice().sort((x, y) => cmpKey(autoKey(x, m, true), autoKey(y, m, true)));
+};
+/* 明细（该票前 6 个组合）也跟随排序方式：按日期时改成日子先后 → 同一天持有天数短的在前 */
+function orderAutoTop(rows) {
+  if (autoSortMode() !== 'date') return rows;
+  return rows.slice().sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.y - b.y));
+}
 
 const buyLabel = (c) => `${c.date.slice(5)} 周${c.weekday}<span class="muted" style="font-size:11px"> +${c.days_ahead}天</span>`;
 
@@ -3622,10 +3656,11 @@ function renderAutoDetail(code) {
   const box = $('#autoDetail');
   const r = AUTOPICK_ROWS.find((x) => x.code === code);
   if (!r || !r.ok) { box.innerHTML = ''; return; }
-  const rows = r.top || [];
+  const rows = orderAutoTop(r.top || []);
   box.innerHTML = `
     <div class="card-head" style="margin-top:14px;font-size:13px">
-      ${r.name}（${r.code}）· 未来 ${r.scanned.days} 天里签最好的前 ${rows.length} 个组合
+      ${r.name}（${r.code}）· 未来 ${r.scanned.days} 天里中位数最高的前 ${rows.length} 个组合${
+        autoSortMode() === 'date' ? '<span class="muted">（此处按买入日先后重排，同一天持有短的在前）</span>' : ''}
       <span class="muted">扫了 ${r.scanned.combos} 个组合，${r.scanned.usable} 个有 ≥3 年样本
       · 跳过 ${r.scanned.skipped_weekend} 个周末日</span>
     </div>
@@ -3648,30 +3683,18 @@ function renderAutoDetail(code) {
     <div class="hint" style="margin-top:6px;color:#8b9bb4">${r.note || ''}</div>`;
 }
 
-async function loadAutoPick() {
-  const btn = $('#autoBtn');
-  const days = Math.max(5, Math.min(parseInt($('#autoDays').value || '30', 10) || 30, 60));
-  const ymax = Math.max(1, Math.min(parseInt($('#autoYmax').value || '15', 10) || 15, 20));
-  btn.disabled = true; btn.textContent = '扫描中…';
-  try {
-    const r = await api(`/api/seasonal/auto?days=${days}&ymax=${ymax}`);
-    AUTOPICK_ROWS = r.items || [];
-    $('#autoMeta').textContent = `（${r.today} ${r.clock} 起算，未来 ${r.days} 天 × 持有 1~${r.ymax} 个交易日）`;
-    $('#autoScanInfo').textContent = r.combos ? `共扫 ${r.combos} 个组合 · ${r.ok_count}/${AUTOPICK_ROWS.length} 只有结论` : '';
-
-    if (!AUTOPICK_ROWS.length) {
-      $('#autoPoolTable tbody').innerHTML = '';
-      $('#autoTable tbody').innerHTML = '';
-      $('#autoPoolNote').textContent = r.error || '自选股是空的';
-      $('#autoDetail').innerHTML = '';
-      return;
-    }
-
-    const pool = r.pool || [];
-    $('#autoPoolNote').textContent = pool.length
-      ? `前 ${pool.length} 条 · 同一只票可能占多条（不同买入日/持有天数）`
-      : '没有可用组合';
-    $('#autoPoolTable tbody').innerHTML = pool.map((c, i) => `<tr>
+/* 两张表 + 明细统一由这里渲染：切换排序只在本地重排，不重新扫 */
+function renderAutoTables() {
+  if (!AUTOPICK_ROWS.length) return;
+  const mode = autoSortMode();
+  const pool = sortAutoPool(AUTOPICK_POOL);
+  const shown = pool.slice(0, 15);
+  const rows = sortAutoItems(AUTOPICK_ROWS);
+  $('#autoPoolNote').innerHTML = pool.length
+    ? `共 ${pool.length} 条（每只票一条：取它自己的最佳组合）· 显示前 ${shown.length} 条${
+        mode === 'date' ? ' · 已按买入日先后，同一天多只票会连在一起' : ''}`
+    : '没有可用组合';
+  $('#autoPoolTable tbody').innerHTML = shown.map((c, i) => `<tr>
       <td>${i + 1}</td>
       <td class="code-cell" data-code="${c.code}" data-name="${c.name}">${c.code}</td>
       <td>${c.name}</td>
@@ -3687,13 +3710,13 @@ async function loadAutoPick() {
       <td>${r5Cell(c.recent5)}</td>
     </tr>`).join('');
 
-    $('#autoTable tbody').innerHTML = AUTOPICK_ROWS.map((it) => {
-      if (!it.ok || !it.best) {
-        return `<tr><td class="code-cell" data-code="${it.code}" data-name="${it.name}">${it.code}</td>
+  $('#autoTable tbody').innerHTML = rows.map((it) => {
+    if (!it.ok || !it.best) {
+      return `<tr><td class="code-cell" data-code="${it.code}" data-name="${it.name}">${it.code}</td>
           <td>${it.name}</td><td colspan="10" style="color:#8b9bb4">${it.msg || '扫不出可用组合'}</td></tr>`;
-      }
-      const b = it.best;
-      return `<tr class="autopick-row" data-code="${it.code}">
+    }
+    const b = it.best;
+    return `<tr class="autopick-row" data-code="${it.code}">
         <td class="code-cell" data-code="${it.code}" data-name="${it.name}">${it.code}</td>
         <td>${it.name}</td>
         <td><b>${buyLabel(b)}</b></td>
@@ -3707,20 +3730,43 @@ async function loadAutoPick() {
         <td>${minCell(b)}</td>
         <td>${r5Cell(b.recent5)}</td>
       </tr>`;
-    }).join('');
+  }).join('');
 
-    $$('#autoTable .code-cell, #autoPoolTable .code-cell').forEach((td) => td.onclick = (e) => {
-      e.stopPropagation();
-      autoPick = td.dataset.code;
-      selectCode(td.dataset.code, td.dataset.name);
-    });
-    $$('#autoTable tr.autopick-row').forEach((tr) => tr.onclick = () => {
-      autoPick = tr.dataset.code;
-      $$('#autoTable tr.autopick-row').forEach((x2) => x2.classList.toggle('picked', x2 === tr));
-      renderAutoDetail(tr.dataset.code);
-    });
-    if (autoPick && AUTOPICK_ROWS.some((x2) => x2.code === autoPick)) renderAutoDetail(autoPick);
-    else $('#autoDetail').innerHTML = '';
+  $$('#autoTable .code-cell, #autoPoolTable .code-cell').forEach((td) => td.onclick = (e) => {
+    e.stopPropagation();
+    autoPick = td.dataset.code;
+    selectCode(td.dataset.code, td.dataset.name);
+  });
+  $$('#autoTable tr.autopick-row').forEach((tr) => tr.onclick = () => {
+    autoPick = tr.dataset.code;
+    $$('#autoTable tr.autopick-row').forEach((x2) => x2.classList.toggle('picked', x2 === tr));
+    renderAutoDetail(tr.dataset.code);
+  });
+  if (autoPick && AUTOPICK_ROWS.some((x2) => x2.code === autoPick)) renderAutoDetail(autoPick);
+  else $('#autoDetail').innerHTML = '';
+}
+
+async function loadAutoPick() {
+  const btn = $('#autoBtn');
+  const days = Math.max(5, Math.min(parseInt($('#autoDays').value || '30', 10) || 30, 60));
+  const ymax = Math.max(1, Math.min(parseInt($('#autoYmax').value || '15', 10) || 15, 20));
+  btn.disabled = true; btn.textContent = '扫描中…';
+  try {
+    const r = await api(`/api/seasonal/auto?days=${days}&ymax=${ymax}`);
+    AUTOPICK_ROWS = r.items || [];
+    AUTOPICK_POOL = r.pool || [];
+    $('#autoMeta').textContent = `（${r.today} ${r.clock} 起算，未来 ${r.days} 天 × 持有 1~${r.ymax} 个交易日）`;
+    $('#autoScanInfo').textContent = r.combos ? `共扫 ${r.combos} 个组合 · ${r.ok_count}/${AUTOPICK_ROWS.length} 只有结论` : '';
+
+    if (!AUTOPICK_ROWS.length) {
+      $('#autoPoolTable tbody').innerHTML = '';
+      $('#autoTable tbody').innerHTML = '';
+      $('#autoPoolNote').textContent = r.error || '自选股是空的';
+      $('#autoDetail').innerHTML = '';
+      return;
+    }
+
+    renderAutoTables();
   } catch (e) {
     toast('自动抽失败：' + e.message);
   } finally {
@@ -3730,6 +3776,26 @@ async function loadAutoPick() {
 $('#autoBtn').onclick = loadAutoPick;
 $('#autoDays').onchange = loadAutoPick;
 $('#autoYmax').onchange = loadAutoPick;
+/* 排序切换：中位数优先（默认） / 买入日先后；点表头「买入日」也能切 */
+function syncAutoSortTip() {
+  const onDate = autoSortMode() === 'date';
+  $$('.th-sort-date').forEach((th) => {
+    th.title = onDate ? '当前：按买入日先后 · 点击改回中位数优先' : '当前：按中位数优先 · 点击改成买入日先后';
+  });
+  const h = $('#autoSortHint');
+  if (h) {
+    h.textContent = onDate
+      ? '当前按买入日先后（同一天再按中位数）'
+      : '当前按中位数优先';
+  }
+}
+$('#autoSort').onchange = () => { renderAutoTables(); syncAutoSortTip(); };
+$$('.th-sort-date').forEach((th) => th.onclick = () => {
+  const sel = $('#autoSort');
+  sel.value = autoSortMode() === 'date' ? 'median' : 'date';
+  sel.onchange();
+});
+syncAutoSortTip();
 
 $('#scSub2Back').onclick = () => renderRankAll();
 
