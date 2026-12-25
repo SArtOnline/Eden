@@ -1,0 +1,46 @@
+# 依赖
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 行情数据：几百 MB，不随仓库走（首次运行由程序自己补）
+data/kline/
+data/cache/
+data/kline/_broken/
+
+# 运行日志
+data/*.log
+data/server.log
+data/server.err.log
+data/_rebuild.log
+
+# 个人数据：自选股、提醒、选股池都是本机的，别提交
+data/watchlist.json
+data/alerts.json
+data/alert_profile.json
+data/scan_pools.json
+data/refresh_job.json
+data/refresh_pending.json
+
+# 中间产物 / 临时脚本
+data/_t*.py
+data/*.tmp
+data/*.corrupt.json
+
+# 大体积扫描结果
+data/adjust_report.csv
+data/legs_top5000.csv
+
+# 截图只保留 README 与说明文档引用的几张
+data/shots/*
+!data/shots/37-补全部最新.png
+!data/shots/39-单票单节逐年-行情页.png
+!data/shots/40-分批加减仓.png
+!data/shots/41-波段腿排行.png
+!data/shots/50-自选股同历择时.png
+
+# 系统文件
+.DS_Store
+Thumbs.db
+desktop.ini

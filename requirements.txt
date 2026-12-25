@@ -1,0 +1,8 @@
+# 运行服务端
+Flask>=3.0
+pandas>=2.0
+numpy>=1.26
+requests>=2.31
+
+# 仅 tools/ 里的产品手册生成脚本需要
+python-docx>=1.1
