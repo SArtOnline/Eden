@@ -123,6 +123,7 @@ function switchTab(name) {
   }, 30);
   if (name === 'watch') loadAlerts();     // 切到自选股就按最新价重算一遍提醒
   if (name === 'sector' && SF && !SF.loaded) loadSectorFlow();   // 切到板块资金就拉一次日资金流
+  if (name === 'sector' && typeof MF !== 'undefined' && !MF.loaded) loadSectorMF();
 }
 $$('.tab').forEach((t) => t.onclick = () => switchTab(t.dataset.tab));
 
@@ -4776,6 +4777,235 @@ $('#smRunBtn').onclick = () => {
 $('#smPickMonth').onchange = (e) => { SM.month = e.target.value; renderSmMonthTable(); };
 $('#smSort').onchange = (e) => { SM.sort = e.target.value; renderSmMatrix(); };
 $('#smWeight').onchange = (e) => { SM.weight = e.target.value; if (SM.data) renderSectorMonthly(SM.data); };
+
+/* ------ 历史年度 / 每月资金流（本地量价口径，无在线依赖） ------ */
+var MF = {
+  loading: false, loaded: false, ready: false, name: '', view: 'cal',
+  rankMonth: 'all', rankYear: '', rankBy: 'dvol_avg', timer: null, job: null,
+};
+
+function mfYears(range) {
+  const a = range && range[0] ? +range[0].slice(0, 4) : 0;
+  const b = range && range[1] ? +range[1].slice(0, 4) : 0;
+  const out = [];
+  for (let y = b; y >= a; y--) out.push(String(y));
+  return out;
+}
+
+function mfIndHint(ind) {
+  if (!ind) return '';
+  const d = ind.detail || {};
+  const em = (d.em && d.em.stocks) || 0, sina = (d.sina && d.sina.stocks) || 0;
+  return `行业口径：${ind.prefer || '—'}，已覆盖 ${ind.stocks || 0} 只股票 / ${ind.industries || 0} 个行业`
+    + (em ? `（东财二级行业 ${em} 只）` : `（新浪行业 ${sina} 只；东财行业映射未抓到，覆盖主板与中小板，创业板 / 科创板 / 北交所缺行业标签）`) + '。';
+}
+
+async function loadSectorMF() {
+  if (MF.loading) return;
+  MF.loading = true;
+  if (!MF.loaded) $('#mfMeta').textContent = '读取中…';
+  try {
+    const d = await api('/api/sector/mf/meta');
+    MF.ready = !!d.ready;
+    if (!d.ready) {
+      $('#mfMeta').textContent = '还没有构建结果';
+      $('#mfSummary').innerHTML = '';
+      $('#mfTable thead').innerHTML = ''; $('#mfTable tbody').innerHTML = '';
+      $('#mfRankTable thead').innerHTML = ''; $('#mfRankTable tbody').innerHTML = '';
+      $('#mfMatrix thead').innerHTML = ''; $('#mfMatrix tbody').innerHTML = '';
+      $('#mfHint').innerHTML = mfIndHint(d.industry)
+        + ' 点右上「构建 / 更新」跑一次：读本地全部个股日线，按 行业 × 月 汇总，约 10 秒。';
+      return;
+    }
+    MF.loaded = true;
+    const inds = (d.industries || []);
+    const sel = $('#mfInd');
+    if (!MF.name || !inds.some((x) => x.name === MF.name)) MF.name = (inds[0] || {}).name || '';
+    sel.innerHTML = inds.map((x) => `<option value="${x.name}">${x.name}（${x.months} 个月 · ${x.from} 起）</option>`).join('');
+    sel.value = MF.name;
+    const yrs = mfYears(d.month_range);
+    $('#mfRankYear').innerHTML = '<option value="">全部年份</option>' + yrs.map((y) => `<option value="${y}">${y}</option>`).join('');
+    $('#mfRankYear').value = MF.rankYear || '';
+    $('#mfRankMonth').innerHTML = '<option value="all">全历史累计</option>'
+      + Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}">${i + 1} 月</option>`).join('');
+    $('#mfRankMonth').value = MF.rankMonth;
+    $('#mfRankBy').value = MF.rankBy;
+    $('#mfMeta').textContent = `数据 ${d.month_range[0]} ~ ${d.month_range[1]} · K 线截至 ${d.last_kline_date}`;
+    const top = (d.industries || []).slice(0, 3).map((x) => x.name).join(' / ');
+    $('#mfSummary').innerHTML = [
+      sfMetric('行业数 / 月份数', `${(d.industries || []).length} / ${mfYears(d.month_range).length} 年`),
+      sfMetric('数据区间', d.month_range.join(' → ')),
+      sfMetric('K 线截至', d.last_kline_date || '—'),
+      sfMetric('参与计算股票', `${d.stocks || 0} 只`),
+      sfMetric('无行业标签跳过', `${d.skipped || 0} 只`),
+      sfMetric('真实成交额占比', fmt(d.real_amount_pct, 1) + '%'),
+      sfMetric('成交额最大行业', top || '—'),
+      sfMetric('构建用时', fmt(d.calc_seconds, 1) + ' 秒'),
+    ].join('');
+    $('#mfHint').innerHTML = mfIndHint(d.industry)
+      + ` <b>方向性成交量</b>＝Σ 成交量×sign(当日涨跌)：正=放量上涨占优（资金偏流入），负=放量下跌占优。`
+      + ` <b>成交额</b>优先用真实 amount（当前占 ${fmt(d.real_amount_pct, 1)}%），缺失时按 前复权价×成交量 估算，`
+      + `所以越早年份的绝对金额越可能偏低，跨行业比较请看<b>占比</b>列。`
+      + ` 这不是东财「主力净额」：东财板块日资金流历史只给约 120 个交易日，做不了多年对比。`;
+    await mfLoadSeries();
+    await mfLoadRank();
+  } catch (e) {
+    $('#mfMeta').textContent = '读取失败：' + e.message;
+    toast('历史资金流读取失败：' + e.message);
+  } finally {
+    MF.loading = false;
+  }
+}
+
+async function mfLoadSeries() {
+  if (!MF.name) return;
+  const d = await api('/api/sector/mf/series?' + new URLSearchParams({ name: MF.name, view: MF.view, matrix: '1' }));
+  if (d.error) { toast(d.error); return; }
+  renderMFSeries(d);
+  if (d.matrix) renderMFMatrix(d.matrix);
+}
+
+function renderMFSeries(d) {
+  const rows = d.rows || [];
+  const v = d.view;
+  let head = [], body = '';
+  if (v === 'cal') {
+    head = ['月份', '覆盖年数', '方向性成交量均值(万手)', '中位(万手)', '净流入年数/年数', '涨跌均值', '上涨年数', '年均成交额(亿)', '最强年', '最弱年'];
+    body = rows.map((r) => {
+      if (!r.years) return `<tr><td>${r.key}</td><td colspan="9" class="muted">该月无数据</td></tr>`;
+      const det = r.detail || [];
+      const best = det.slice().sort((a, b) => b.dvol - a.dvol)[0] || {};
+      const worst = det.slice().sort((a, b) => a.dvol - b.dvol)[0] || {};
+      return `<tr>
+        <td><b>${r.key}</b></td>
+        <td class="muted">${r.years}</td>
+        <td class="${cls(r.dvol_avg)}">${fmt(r.dvol_avg, 0)}</td>
+        <td class="${cls(r.dvol_med)}">${fmt(r.dvol_med, 0)}</td>
+        <td class="muted">${r.dvol_pos_years} / ${r.years}</td>
+        <td class="${cls(r.ret_avg)}">${pct(r.ret_avg)}</td>
+        <td class="muted">${r.ret_pos_years} / ${r.years}</td>
+        <td class="muted">${fmt(r.amt_avg, 0)}</td>
+        <td class="muted">${best.ym || '—'} ${best.dvol ? fmt(best.dvol, 0) : ''}</td>
+        <td class="muted">${worst.ym || '—'} ${worst.dvol ? fmt(worst.dvol, 0) : ''}</td>
+      </tr>`;
+    }).join('');
+  } else if (v === 'year') {
+    head = ['年份', '月数', '方向性成交量(万手)', '成交额(亿)', '成交额占比', '涨跌幅', '净流入月数', '真实额占比'];
+    body = rows.map((r) => `<tr>
+      <td><b>${r.year}</b></td>
+      <td class="muted">${r.months}</td>
+      <td class="${cls(r.dvol)}">${fmt(r.dvol, 0)}</td>
+      <td class="muted">${fmt(r.amt, 0)}</td>
+      <td class="muted">${r.share === null ? '—' : fmt(r.share, 2) + '%'}</td>
+      <td class="${cls(r.ret)}">${pct(r.ret)}</td>
+      <td class="muted">${r.pos_months} / ${r.months}</td>
+      <td class="muted">${fmt(r.real * 100, 0)}%</td>
+    </tr>`).join('');
+  } else {
+    head = ['月份', '方向性成交量(万手)', '成交额(亿)', '成交额占比', '涨跌幅', '成分股数', '真实额占比'];
+    body = rows.map((r) => `<tr>
+      <td>${r.ym}</td>
+      <td class="${cls(r.dvol)}">${fmt(r.dvol, 0)}</td>
+      <td class="muted">${fmt(r.amt, 0)}</td>
+      <td class="muted">${r.share === null ? '—' : fmt(r.share, 2) + '%'}</td>
+      <td class="${cls(r.ret)}">${pct(r.ret)}</td>
+      <td class="muted">${r.n}</td>
+      <td class="muted">${fmt(r.real * 100, 0)}%</td>
+    </tr>`).join('');
+  }
+  $('#mfTable thead').innerHTML = '<tr>' + head.map((h) => `<th>${h}</th>`).join('') + '</tr>';
+  $('#mfTable tbody').innerHTML = body || `<tr><td colspan="${head.length}" class="muted">无数据</td></tr>`;
+}
+
+function renderMFMatrix(mx) {
+  const rows = mx.rows || [];
+  const all = [];
+  rows.forEach((r) => (r.cells || []).forEach((c) => { if (c && c.dvol !== null) all.push(Math.abs(c.dvol)); }));
+  const m = Math.max(1, ...all);
+  $('#mfMatrix thead').innerHTML = '<tr><th>年份</th>'
+    + Array.from({ length: 12 }, (_, i) => `<th>${i + 1}月</th>`).join('')
+    + '<th>全年</th></tr>';
+  $('#mfMatrix tbody').innerHTML = rows.map((r) => {
+    const tds = (r.cells || []).map((c) => {
+      if (!c || c.dvol === null || c.dvol === undefined) return '<td class="muted">—</td>';
+      const a = Math.min(1, Math.abs(c.dvol) / m);
+      const bg = c.dvol >= 0 ? `rgba(246,70,93,${(0.10 + a * 0.55).toFixed(2)})` : `rgba(22,199,132,${(0.10 + a * 0.55).toFixed(2)})`;
+      return `<td style="background:${bg}" title="${r.year}-${String(c && c.ret !== undefined ? '' : '')}">${fmt(c.dvol, 0)}</td>`;
+    }).join('');
+    return `<tr><td><b>${r.year}</b></td>${tds}<td class="${cls(r.dvol)}">${fmt(r.dvol, 0)}</td></tr>`;
+  }).join('') || '<tr><td colspan="14" class="muted">无数据</td></tr>';
+}
+
+async function mfLoadRank() {
+  const q = new URLSearchParams({ by: MF.rankBy, top: '40' });
+  if (MF.rankMonth !== 'all') q.set('month', MF.rankMonth);
+  if (MF.rankYear) q.set('year', MF.rankYear);
+  const d = await api('/api/sector/mf/rank?' + q.toString());
+  if (d.error) { toast(d.error); return; }
+  const rows = d.rows || [];
+  const label = (MF.rankMonth === 'all' ? '全历史累计' : MF.rankMonth + ' 月') + (MF.rankYear ? ` · ${MF.rankYear} 年` : ' · 全部年份');
+  $('#mfRankTable thead').innerHTML = '<tr><th>#</th><th>行业</th><th>方向性成交量均值(万手)</th><th>合计(万手)</th>'
+    + '<th>成交额占比</th><th>成交额(亿)</th><th>区间涨跌幅</th><th>净流入年数</th></tr>';
+  $('#mfRankTable tbody').innerHTML = rows.map((r, i) => `<tr>
+    <td class="muted">${i + 1}</td>
+    <td>${r.name}</td>
+    <td class="${cls(r.dvol_avg)}">${fmt(r.dvol_avg, 0)}</td>
+    <td class="${cls(r.dvol)}">${fmt(r.dvol, 0)}</td>
+    <td class="muted">${r.share === null ? '—' : fmt(r.share, 2) + '%'}</td>
+    <td class="muted">${fmt(r.amt, 0)}</td>
+    <td class="${cls(r.ret)}">${pct(r.ret)}</td>
+    <td class="muted">${r.pos_years} / ${r.months}</td>
+  </tr>`).join('') || `<tr><td colspan="8" class="muted">${label} 无数据</td></tr>`;
+}
+
+function mfPoll() {
+  clearInterval(MF.timer);
+  MF.timer = setInterval(async () => {
+    let s;
+    try { s = await api('/api/sector/mf/status'); }
+    catch (e) { clearInterval(MF.timer); $('#mfBuildBtn').disabled = false; toast('轮询失败：' + e.message); return; }
+    if (s.state === 'running') {
+      const p = s.total ? Math.round(s.done / s.total * 100) : 3;
+      $('#mfBar').style.width = Math.max(3, p) + '%';
+      $('#mfProgressText').textContent = s.msg || `扫描 ${s.done}/${s.total} 只…`;
+      return;
+    }
+    clearInterval(MF.timer);
+    $('#mfBuildBtn').disabled = false;
+    if (s.state === 'error') {
+      $('#mfProgressWrap').classList.add('hidden');
+      $('#mfHint').innerHTML = `<b style="color:#f6465d">${s.msg || '构建失败'}</b>`;
+      toast(s.msg || '构建失败', 4200);
+      return;
+    }
+    $('#mfBar').style.width = '100%';
+    $('#mfProgressText').textContent = s.msg || '完成';
+    setTimeout(() => $('#mfProgressWrap').classList.add('hidden'), 900);
+    MF.loaded = false;
+    loadSectorMF();
+  }, 1200);
+}
+
+$('#mfBuildBtn').onclick = async () => {
+  $('#mfBuildBtn').disabled = true;
+  $('#mfProgressWrap').classList.remove('hidden');
+  $('#mfBar').style.width = '2%';
+  $('#mfProgressText').textContent = '提交中…';
+  try {
+    const j = await api('/api/sector/mf/build', { method: 'POST' });
+    if (j.error) { toast(j.error); $('#mfBuildBtn').disabled = false; return; }
+    mfPoll();
+  } catch (e) {
+    toast('构建启动失败：' + e.message);
+    $('#mfBuildBtn').disabled = false;
+  }
+};
+$('#mfInd').onchange = (e) => { MF.name = e.target.value; mfLoadSeries(); };
+$('#mfView').onchange = (e) => { MF.view = e.target.value; mfLoadSeries(); };
+$('#mfRankMonth').onchange = (e) => { MF.rankMonth = e.target.value; mfLoadRank(); };
+$('#mfRankYear').onchange = (e) => { MF.rankYear = e.target.value; mfLoadRank(); };
+$('#mfRankBy').onchange = (e) => { MF.rankBy = e.target.value; mfLoadRank(); };
+
 
 /* 页面刷新后自动接管已经在跑的补最新任务（服务端任务不会因为刷新页面而消失） */
 setTimeout(() => {

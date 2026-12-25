@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>A股量化终端 · 分析 / 回测 / 选股</title>
-<link rel="stylesheet" href="/static/style.css?v=20261225b7">
+<link rel="stylesheet" href="/static/style.css?v=20261225b8">
 </head>
 <body>
 <header class="topbar">
@@ -748,12 +748,58 @@
     </div>
     <div class="table-wrap" style="max-height:560px"><table id="smMatrix" class="tbl-compact mtx"><thead></thead><tbody></tbody></table></div>
   </div>
+
+  <div class="chart-card" id="mfCard" style="margin-top:12px">
+    <div class="card-head">历史年度 / 每月资金流
+      <span class="muted" id="mfMeta">判「哪个行业在哪一年、哪个月放量流入」；纯本地量价计算，不依赖在线接口</span>
+      <button class="btn" id="mfBuildBtn" style="white-space:nowrap">构建 / 更新</button>
+    </div>
+    <div class="progress-wrap hidden" id="mfProgressWrap">
+      <div class="progress"><div class="bar" id="mfBar"></div></div>
+      <div class="progress-text" id="mfProgressText">准备中…</div>
+    </div>
+    <div class="metrics" id="mfSummary"></div>
+    <div class="hint" id="mfHint" style="margin:-2px 0 10px"></div>
+    <div class="toolbar" style="margin:0 0 10px;padding:0;background:transparent;border:none">
+      <div class="field"><label>行业</label>
+        <select id="mfInd" style="min-width:170px"></select>
+      </div>
+      <div class="field"><label>视图</label>
+        <select id="mfView">
+          <option value="cal" selected>跨年同月（1–12 月）</option>
+          <option value="year">逐年</option>
+          <option value="month">逐月流水</option>
+        </select>
+      </div>
+    </div>
+    <div class="table-wrap" style="max-height:480px"><table id="mfTable" class="tbl-compact"><thead></thead><tbody></tbody></table></div>
+    <div class="card-sub" style="margin-top:14px">跨行业排行
+      <label style="margin-left:auto;white-space:nowrap;font-weight:400">月份
+        <select id="mfRankMonth"><option value="all" selected>全历史累计</option></select>
+      </label>
+      <label style="white-space:nowrap;font-weight:400">年份
+        <select id="mfRankYear"><option value="" selected>全部年份</option></select>
+      </label>
+      <label style="white-space:nowrap;font-weight:400">排序
+        <select id="mfRankBy">
+          <option value="dvol_avg" selected>方向性成交量均值</option>
+          <option value="dvol">方向性成交量合计</option>
+          <option value="share">成交额占比</option>
+          <option value="amt">成交额合计</option>
+          <option value="ret">区间涨跌幅</option>
+        </select>
+      </label>
+    </div>
+    <div class="table-wrap small"><table id="mfRankTable" class="tbl-compact"><thead></thead><tbody></tbody></table></div>
+    <div class="card-sub" style="margin-top:14px">年 × 月矩阵（行＝年份，列＝1–12 月，方向性成交量 万手）</div>
+    <div class="table-wrap" style="max-height:520px"><table id="mfMatrix" class="tbl-compact mtx"><thead></thead><tbody></tbody></table></div>
+  </div>
 </section>
 </main>
 
 <div id="toast" class="toast hidden"></div>
 <script src="/static/echarts.min.js"></script>
-<script src="/static/app.js?v=20261225b7"></script>
+<script src="/static/app.js?v=20261225b8"></script>
 </body>
 </html>
 

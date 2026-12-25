@@ -33,6 +33,7 @@ from ashare import holidays as hl
 from ashare import indicators as ind
 from ashare import legs as lg
 from ashare import losses as ls
+from ashare import moneyflow as mf
 from ashare import nearhigh as nh
 from ashare import relations as rel
 from ashare import scalein as si
@@ -2630,6 +2631,68 @@ def api_sector_monthly_status():
             }
         out["summary"] = out["summaries"].get("w")
     return jsonify(out)
+
+
+# ------------------------------------------------------------------ 板块历史年度 / 月度资金流
+@app.route("/api/sector/mf/meta")
+def api_sector_mf_meta():
+    """是否已有构建结果 + 行业映射覆盖度 + 当前构建状态。"""
+    info = mf.industry_source()
+    meta = mf.load()
+    if not meta:
+        return jsonify({"ready": False, "industry": info, "job": mf.status()})
+    out = mf.summary(meta)
+    out.update({"ready": True, "industry": info, "job": mf.status()})
+    return jsonify(out)
+
+
+@app.route("/api/sector/mf/build", methods=["POST"])
+def api_sector_mf_build():
+    return jsonify(mf.start_build())
+
+
+@app.route("/api/sector/mf/status")
+def api_sector_mf_status():
+    st = mf.status()
+    meta = mf.load()
+    if meta:
+        st["summary"] = mf.summary(meta)
+    return jsonify(st)
+
+
+@app.route("/api/sector/mf/series")
+def api_sector_mf_series():
+    meta = mf.load()
+    if not meta:
+        return jsonify({"error": "尚未构建，请先点「构建 / 更新」"})
+    name = (request.args.get("name") or "").strip()
+    view = (request.args.get("view") or "year").strip()
+    if view not in ("year", "month", "cal"):
+        view = "year"
+    out = mf.series(meta, name, view)
+    if request.args.get("matrix") in ("1", "true"):
+        out["matrix"] = mf.month_matrix(meta, name)
+    return jsonify(out)
+
+
+@app.route("/api/sector/mf/rank")
+def api_sector_mf_rank():
+    meta = mf.load()
+    if not meta:
+        return jsonify({"error": "尚未构建，请先点「构建 / 更新」"})
+    month = request.args.get("month")
+    year = (request.args.get("year") or "").strip() or None
+    by = (request.args.get("by") or "dir").strip()
+    order = (request.args.get("order") or "desc").strip()
+    try:
+        top = max(5, min(120, int(float(request.args.get("top") or 30))))
+    except Exception:  # noqa: BLE001
+        top = 30
+    try:
+        mth = None if month in (None, "", "all") else max(1, min(12, int(float(month))))
+    except Exception:  # noqa: BLE001
+        mth = None
+    return jsonify(mf.rank(meta, month=mth, year=year, by=by, top=top, order=order))
 
 
 # ------------------------------------------------------------------ 近高点 / 远离底部
