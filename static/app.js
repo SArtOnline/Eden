@@ -3463,7 +3463,7 @@ async function refreshWatchAll() {
 }
 $('#refreshWatchBtn').onclick = refreshWatchAll;
 
-/* ---------------- 今日同历（季节效应）：同一个月的同一天前后 x 天 ---------------- */
+/* ---------------- 自选股抽签：前 x 天买入 → 后 y 天卖出 ---------------- */
 const SEASONAL_SIGNS = [
   ['ss', '上上签', 'up'], ['s', '上签', 'up'], ['sj', '小吉', 'up'], ['mid', '中签', 'muted'],
   ['xj', '小凶', 'down'], ['x', '下签', 'down'], ['xx', '下下签', 'down'], ['na', '样本不足', 'muted'],
@@ -3477,6 +3477,8 @@ function signTag(s) {
   return `<span class="sign-tag ${cls}" title="${(s.advice || '').replace(/"/g, '&quot;')}">${s.label}</span>`;
 }
 
+const signPct = (v) => (v == null ? '<span class="muted">—</span>' : `<span class="${cls(v)}">${v > 0 ? '+' : ''}${v}%</span>`);
+
 function renderSeasonalDetail(code) {
   const box = $('#seasonalDetail');
   const r = SEASONAL_ROWS.find((x) => x.code === code);
@@ -3489,35 +3491,42 @@ function renderSeasonalDetail(code) {
   box.innerHTML = `
     <div class="card-head" style="margin-top:14px;font-size:13px">
       ${r.name}（${r.code}）· 逐年在 ${String(r.month).padStart(2, '0')}-${String(r.day).padStart(2, '0')} 附近
-      <span class="muted">锚点前后各 ${r.x} 个交易日 · 样本 ${r.n} 年 · 中位数 ${r.median_post > 0 ? '+' : ''}${r.median_post}%
-      · 最好 ${r.post_max.year} 年 ${r.post_max.post > 0 ? '+' : ''}${r.post_max.post}% · 最差 ${r.post_min.year} 年 ${r.post_min.post > 0 ? '+' : ''}${r.post_min.post}%</span>
+      <b>${r.plan}</b>
+      <span class="muted">样本 ${r.n} 年 · 中位数 ${r.median_hold > 0 ? '+' : ''}${r.median_hold}%
+      · 最好 ${r.best.year} 年 ${r.best.hold > 0 ? '+' : ''}${r.best.hold}% · 最差 ${r.worst.year} 年 ${r.worst.hold > 0 ? '+' : ''}${r.worst.hold}%</span>
     </div>
     <div class="table-wrap"><table class="tbl-compact"><thead><tr>
-      <th>年份</th><th>锚点交易日</th><th>前 ${r.x} 日</th><th>后 ${r.x} 日</th><th>整窗(${r.x}×2)</th>
+      <th>年份</th><th>锚点</th><th>买入日</th><th>卖出日</th><th>买→锚</th><th>锚→卖</th><th>持有收益</th>
     </tr></thead><tbody>${rows.map((y) => `<tr>
-      <td>${y.year}</td><td>${y.anchor}</td>
-      <td class="${cls(y.pre)}">${y.pre > 0 ? '+' : ''}${y.pre}%</td>
-      <td class="${cls(y.post)}">${y.post > 0 ? '+' : ''}${y.post}%</td>
-      <td class="${cls(y.win)}">${y.win > 0 ? '+' : ''}${y.win}%</td>
+      <td>${y.year}</td><td>${y.anchor}</td><td>${y.buy_date}</td><td>${y.sell_date}</td>
+      <td class="${cls(y.seg1)}">${y.seg1 > 0 ? '+' : ''}${y.seg1}%</td>
+      <td class="${cls(y.seg2)}">${y.seg2 > 0 ? '+' : ''}${y.seg2}%</td>
+      <td class="${cls(y.hold)}"><b>${y.hold > 0 ? '+' : ''}${y.hold}%</b></td>
     </tr>`).join('')}</tbody></table></div>
     ${r.live ? `<div class="hint" style="margin-top:8px">
-      今年（${r.live.year}）锚点 ${r.live.anchor}，锚点收盘 ${r.live.anchor_close}；
-      锚点前 ${r.x} 日已走 ${r.live.pre == null ? '—' : (r.live.pre > 0 ? '+' : '') + r.live.pre + '%'}，
-      锚点之后已走 ${r.live.so_far == null ? '—' : (r.live.so_far > 0 ? '+' : '') + r.live.so_far + '%'}
+      今年（${r.live.year}）锚点 ${r.live.anchor}，买入日 ${r.live.buy_date}
+      （买入收盘 ${r.live.buy_close == null ? '—' : r.live.buy_close}）
+      ${r.live.sell_date ? `，卖出日 ${r.live.sell_date}` : '，卖出日还没到'}；
+      这笔持仓已走 ${r.live.so_far == null ? '—' : (r.live.so_far > 0 ? '+' : '') + r.live.so_far + '%'}
       （${r.live.bars_done}/${r.live.bars_need} 根 K 线，没走完的年份不算进上面的统计）。</div>` : ''}
     <div class="hint" style="margin-top:6px;color:#8b9bb4">${r.note || ''}</div>`;
 }
 
 async function loadSeasonal() {
   const btn = $('#seasonalBtn');
-  const x = Math.max(1, Math.min(parseInt($('#seasonalX').value || '3', 10) || 3, 20));
+  const x = Math.max(0, Math.min(parseInt($('#seasonalX').value || '0', 10) || 0, 20));
+  const y = Math.max(0, Math.min(parseInt($('#seasonalY').value || '3', 10) || 0, 20));
   const md = ($('#seasonalMd').value || '').trim();
+  if (x + y === 0) { toast('x 和 y 不能同时为 0（同一天买同一天卖，收益恒等于 0）'); return; }
   btn.disabled = true; btn.textContent = '统计中…';
   try {
-    const r = await api(`/api/seasonal?x=${x}${md ? '&md=' + encodeURIComponent(md) : ''}`);
+    const r = await api(`/api/seasonal?x=${x}&y=${y}${md ? '&md=' + encodeURIComponent(md) : ''}`);
     SEASONAL_ROWS = r.items || [];
     $('#seasonalMdNow').textContent = `今天 ${r.md} · 只算 ${r.year} 年之前`;
-    $('#seasonalMeta').textContent = `（按 ${r.md} 前后各 ${r.x} 个交易日；${r.ok_count}/${SEASONAL_ROWS.length} 只有完整历史样本）`;
+    const stale = r.data_last && r.data_last !== r.today
+      ? ` · <b style="color:#e0b34d">本地 K 线最新到 ${r.data_last}</b>（${r.clock} 时还没补今天，x=0 的买入日会落在 ${r.data_last}；要点右上角「⟳ 补最新数据」）`
+      : (r.data_last ? ` · 本地 K 线已到 ${r.data_last}` : '');
+    $('#seasonalMeta').innerHTML = `（${r.md} 附近：前 ${r.x} 天买、后 ${r.y} 天卖；${r.ok_count}/${SEASONAL_ROWS.length} 只有完整历史样本${stale}）`;
 
     if (!SEASONAL_ROWS.length) {
       $('#seasonalSummary').innerHTML = `<div class="empty">${r.error || '自选股是空的'}</div>`;
@@ -3532,18 +3541,19 @@ async function loadSeasonal() {
       `<div class="metric"><div class="k">${label}</div>
        <div class="v ${tone === 'up' ? 'up' : (tone === 'down' ? 'down' : '')}">${cnt[k] || 0}</div></div>`).join('')
       + `<div class="metric big"><div class="k">口径提醒</div>
-         <div class="v" style="font-size:11.5px;font-weight:400;line-height:1.5">只统计后窗已走完的年份；当年单列。历史频率 ≠ 预测，样本 &lt; 5 年基本说明不了什么。</div></div>`;
+         <div class="v" style="font-size:11.5px;font-weight:400;line-height:1.5">只统计卖出日已走完的年份；当年单列。历史频率 ≠ 预测，样本 &lt; 5 年基本说明不了什么。</div></div>`;
 
     $('#seasonalTable tbody').innerHTML = SEASONAL_ROWS.map((it) => {
       if (!it.ok) {
         return `<tr><td class="code-cell" data-code="${it.code}" data-name="${it.name}">${it.code}</td>
-          <td>${it.name}</td><td colspan="8" style="color:#8b9bb4">${it.msg || '算不了'}</td></tr>`;
+          <td>${it.name}</td><td colspan="9" style="color:#8b9bb4">${it.msg || '算不了'}</td></tr>`;
       }
       const live = it.live && it.live.so_far != null
         ? (it.live.bars_done === 0
-          ? `<span class="muted">锚点＝今天，后 ${it.live.bars_need} 日未走</span>`
+          ? `<span class="muted">买入日 ${it.live.buy_date}，${it.live.bars_need} 根未走</span>`
           : `<span class="${cls(it.live.so_far)}">${it.live.so_far > 0 ? '+' : ''}${it.live.so_far}%</span>
-             <span class="muted" style="font-size:11px">（${it.live.bars_done}/${it.live.bars_need}）</span>`)
+             <span class="muted" style="font-size:11px">（${it.live.bars_done}/${it.live.bars_need}${
+  it.live.bars_done >= it.live.bars_need ? '，今日未收盘则为盘中价' : ''}）</span>`)
         : '<span class="muted">—</span>';
       const why = [it.sign.advice, it.sign.warn].filter(Boolean).join(' ').replace(/</g, '&lt;');
       return `<tr class="seasonal-row" data-code="${it.code}">
@@ -3551,10 +3561,11 @@ async function loadSeasonal() {
         <td>${it.name}</td>
         <td>${signTag(it.sign)}</td>
         <td>${it.n}${(it.gap_skip || []).length ? `<span class="muted" style="font-size:11px" title="${it.gap_skip.join('、')} 年因停牌/数据缺口被排除"> −${it.gap_skip.length}</span>` : ''}</td>
-        <td class="${cls(it.avg_pre)}">${it.avg_pre > 0 ? '+' : ''}${it.avg_pre}%</td>
-        <td class="${cls(it.avg_post)}"><b>${it.avg_post > 0 ? '+' : ''}${it.avg_post}%</b></td>
-        <td>${it.win_rate}%<span class="muted" style="font-size:11px"> ${it.up_years}涨/${it.down_years}跌</span></td>
-        <td class="${cls(it.avg_win)}">${it.avg_win > 0 ? '+' : ''}${it.avg_win}%</td>
+        <td>${signPct(it.avg_seg1)}</td>
+        <td>${signPct(it.avg_seg2)}</td>
+        <td>${signPct(it.avg_hold)}</td>
+        <td>${it.win_rate}%<span class="muted" style="font-size:11px"> ${it.up_years}赚/${it.down_years}亏</span></td>
+        <td>${signPct(it.median_hold)}</td>
         <td>${live}</td>
         <td style="font-size:11.5px;color:#a8b5c7;line-height:1.5;max-width:330px">${why}</td>
       </tr>`;
@@ -3573,13 +3584,14 @@ async function loadSeasonal() {
     if (seasonalPick && SEASONAL_ROWS.some((x2) => x2.code === seasonalPick)) renderSeasonalDetail(seasonalPick);
     else $('#seasonalDetail').innerHTML = '';
   } catch (e) {
-    toast('同历统计失败：' + e.message);
+    toast('抽签统计失败：' + e.message);
   } finally {
     btn.disabled = false; btn.textContent = '算一下';
   }
 }
 $('#seasonalBtn').onclick = loadSeasonal;
 $('#seasonalX').onchange = loadSeasonal;
+$('#seasonalY').onchange = loadSeasonal;
 $('#seasonalMd').onchange = loadSeasonal;
 
 $('#scSub2Back').onclick = () => renderRankAll();

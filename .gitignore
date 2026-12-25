@@ -39,6 +39,7 @@ data/shots/*
 !data/shots/40-分批加减仓.png
 !data/shots/41-波段腿排行.png
 !data/shots/50-自选股同历择时.png
+!data/shots/51-自选股抽签-前x买后y卖.png
 
 # 系统文件
 .DS_Store

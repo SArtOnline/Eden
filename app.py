@@ -2,6 +2,8 @@
 """A股量化终端 —— Flask 服务端。"""
 from __future__ import annotations
 
+from collections import Counter
+
 import itertools
 import json
 import os
@@ -962,9 +964,9 @@ def _local_df(code: str, adjust: str = "qfq") -> pd.DataFrame | None:
 
 @app.route("/api/seasonal")
 def api_seasonal():
-    """同历择时：今天（月-日）在历史同期的前后 x 天涨跌。
+    """自选股抽签：前 x 天买入、后 y 天卖出（x=0 就是该天买入）。
 
-    参数：codes（逗号分隔，空＝全部自选股）、x（默认 3）、md（覆盖月日，如 12-25）。
+    参数：codes（逗号分隔，空＝全部自选股）、x（买入，默认 0）、y（卖出，默认 3）、md（覆盖月日）。
     """
     codes = [c.strip() for c in (request.args.get("codes") or "").split(",") if c.strip()]
     if not codes:
@@ -972,9 +974,16 @@ def api_seasonal():
     if not codes:
         return jsonify({"items": [], "error": "自选股是空的，先在行情页「＋ 加入自选」几只"}), 200
     try:
-        x = max(1, min(int(request.args.get("x") or 3), 20))
+        x = max(0, min(int(request.args.get("x") or 0), 20))
     except ValueError:
-        x = 3
+        x = 0
+    try:
+        y = max(0, min(int(request.args.get("y") or 3), 20))
+    except ValueError:
+        y = 3
+    if x + y < 1:
+        return jsonify({"items": [], "x": x, "y": y,
+                        "error": "x 和 y 不能同时为 0（同一天买同一天卖，收益恒等于 0）"}), 200
     today = datetime.now()
     month, day = today.month, today.day
     md = (request.args.get("md") or "").strip()
@@ -988,6 +997,7 @@ def api_seasonal():
             pass
 
     items = []
+    last_dates = []
     for c in codes[:40]:
         nm = clean_name(name_of(c) or c)
         df = _local_df(c)
@@ -996,21 +1006,29 @@ def api_seasonal():
                           "msg": "本地没有这只票的缓存，先去行情页补一次数据"})
             continue
         try:
-            r = sea.seasonal_stats(df, month, day, x, this_year=today.year)
+            r = sea.seasonal_stats(df, month, day, x, y, this_year=today.year)
         except Exception as e:  # noqa: BLE001
             items.append({"code": c, "name": nm, "ok": False, "msg": f"算不了：{str(e)[:100]}"})
             continue
         r["code"], r["name"] = c, nm
+        try:
+            last_dates.append(str(df["date"].astype(str).iloc[-1])[:10])
+        except Exception:  # noqa: BLE001
+            pass
         items.append(r)
 
-    # 有结论的按「后窗历史均值」降序，样本不足/失败的沉底
-    items.sort(key=lambda r: (not r.get("ok"), -(r.get("avg_post") or -999)))
+    # 有结论的按「持有段历史均值」降序，样本不足/失败的沉底
+    items.sort(key=lambda r: (not r.get("ok"), -(r.get("avg_hold") or -999)))
 
     okn = sum(1 for r in items if r.get("ok"))
-    return jsonify({"items": items, "x": x, "md": f"{month:02d}-{day:02d}",
+    # 本地 K 线最新到哪天：盘中没补数据时 x=0 的"当天"会落在上一交易日，必须让用户看见
+    data_last = Counter(last_dates).most_common(1)[0][0] if last_dates else None
+    return jsonify({"items": items, "x": x, "y": y, "md": f"{month:02d}-{day:02d}",
                     "year": today.year, "ok_count": okn,
+                    "data_last": data_last,
+                    "today": today.strftime("%Y-%m-%d"), "clock": today.strftime("%H:%M"),
                     "note": f"{len(items)} 只里 {okn} 只有完整的历史样本；"
-                            "统计口径＝每年取最接近该月日的交易日，前后各 %d 个交易日。" % x}), 200
+                            f"统计口径＝每年取最接近该月日的交易日，前 {x} 天买入、后 {y} 天卖出。"}), 200
 
 
 # ---------------------------------------------------------------- 关系链图谱（自选股）

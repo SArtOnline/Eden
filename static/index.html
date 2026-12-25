@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>A股量化终端 · 分析 / 回测 / 选股</title>
-<link rel="stylesheet" href="/static/style.css?v=20261225a4">
+<link rel="stylesheet" href="/static/style.css?v=20261225b4">
 </head>
 <body>
 <header class="topbar">
@@ -543,12 +543,15 @@
     </tr></thead><tbody></tbody></table></div>
   </div>
   <div class="chart-card" id="seasonalCard" style="margin-top:12px">
-    <div class="card-head">今日同历 · 前后 x 天 <span class="muted" id="seasonalMeta">（每只自选股：历史同一个月的同一天附近，前后各 x 个交易日涨还是跌，翻译成上上签～下下签）</span>
+    <div class="card-head">自选股抽签 · 前 x 天买入 → 后 y 天卖出 <span class="muted" id="seasonalMeta">（历史同一个月的同一天附近，按这个节奏买卖的胜率，翻译成上上签～下下签）</span>
       <button class="btn ghost small" id="seasonalBtn">算一下</button>
     </div>
     <div class="toolbar" style="margin:0 0 8px;padding:0;background:transparent;border:none">
-      <div class="field"><label>前后 x 个交易日</label>
-        <input id="seasonalX" type="number" min="1" max="20" step="1" value="3" style="width:88px">
+      <div class="field"><label>前 x 天买入（0＝该天买入）</label>
+        <input id="seasonalX" type="number" min="0" max="20" step="1" value="0" style="width:88px">
+      </div>
+      <div class="field"><label>后 y 天卖出</label>
+        <input id="seasonalY" type="number" min="0" max="20" step="1" value="3" style="width:88px">
       </div>
       <div class="field"><label>按哪个月日算（空＝今天）</label>
         <input id="seasonalMd" placeholder="12-25" style="width:110px">
@@ -559,13 +562,14 @@
     </div>
     <div class="hint" id="seasonalHint" style="margin:-2px 0 10px">
       口径：每年取<b>最接近该月日的那个交易日</b>做锚点（差 &gt; 7 天的那年直接跳过，不让它跑到别的月份去凑）；
-      前窗＝锚点前 x 日 → 锚点，后窗＝锚点 → 锚点后 x 日。只统计<b>后窗已经走完</b>的年份，<b>今年单列、不计入统计</b>。
+      买入点＝锚点<b>往前 x 个交易日</b>（<b>x=0 就是锚点当天买</b>），卖出点＝锚点<b>往后 y 个交易日</b>（y=0 就是当天卖）；
+      收益＝卖出收盘 / 买入收盘 − 1。只统计<b>卖出日已经走完</b>的年份，<b>今年单列、不计入统计</b>。
       这是<b>历史频率，不是预测</b>：样本通常只有 5~20 年，统计意义有限。
     </div>
     <div class="metrics" id="seasonalSummary"></div>
     <div class="table-wrap"><table id="seasonalTable" class="sortable tbl-compact"><thead><tr>
-      <th>代码</th><th>名称</th><th>签</th><th>样本(年)</th><th>前 x 日均值</th><th>后 x 日均值</th>
-      <th>后 x 日胜率</th><th>整窗均值</th><th>今年这段</th><th>依据</th>
+      <th>代码</th><th>名称</th><th>签</th><th>样本(年)</th><th>买→锚</th><th>锚→卖</th>
+      <th>持有收益均值</th><th>赚钱年数</th><th>中位数</th><th>今年这段</th><th>依据</th>
     </tr></thead><tbody></tbody></table></div>
     <div id="seasonalDetail"></div>
   </div>
@@ -704,7 +708,7 @@
 
 <div id="toast" class="toast hidden"></div>
 <script src="/static/echarts.min.js"></script>
-<script src="/static/app.js?v=20261225a4"></script>
+<script src="/static/app.js?v=20261225b4"></script>
 </body>
 </html>
 

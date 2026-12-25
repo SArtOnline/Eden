@@ -1,16 +1,20 @@
 # -*- coding: utf-8 -*-
-"""同历择时：同一月日、前后 x 个交易日的历史涨跌统计，给一个"签"。
+"""自选股抽签：同一月日「前 x 天买入 → 后 y 天卖出」的历史胜率，翻译成一个签。
 
 口径（全部可复核，先看这里再看结果）：
 
-1. 基准日 D(y)：第 y 年里**最接近**「今天月-日」的交易日。
+1. 锚点 D(y)：第 y 年里**最接近**「今天月-日」的交易日。
    - 今天月日不是交易日（周末/节假日）时，取该月内日期差最小的那个交易日；
    - 日期差 > `tol_days`（默认 7 天）就跳过这一年，不让它跑到别的月份去凑数。
-2. 前窗 pre：D(y) 往前 x 个交易日的收盘 → D(y) 收盘 的涨幅。
-3. 后窗 post：D(y) 收盘 → 往后 x 个交易日收盘 的涨幅。
-4. 整窗 win：D(y)-x 收盘 → D(y)+x 收盘。
-5. **只统计后窗完整的年份**。当年（数据还没走完）单独列出来，绝不混进统计。
-6. 前复权数据内部做比值是安全的（同一份序列），跨年比较不会引入除权跳空。
+2. 买入点 B = 锚点**往前 x 个交易日**。**x = 0 表示就在锚点这一天买入**。
+3. 卖出点 S = 锚点**往后 y 个交易日**。y = 0 表示锚点当天卖出（"前几天买的，今天走"）。
+4. 持有收益 hold = 收盘[S] / 收盘[B] - 1；中间拆两段便于看：
+   - 买→锚 seg1 = 收盘[D] / 收盘[B] - 1
+   - 锚→卖 seg2 = 收盘[S] / 收盘[D] - 1
+5. **只统计卖出日已经在历史上的年份**。当年单独列出来，绝不混进统计。
+6. 窗口内相邻 K 线间隔 > `max_bar_gap`（默认 12 天，春节最长休市 11 天 + 余量）→ 该年整段作废。
+   不做这一步的话，停牌会把"后 3 个交易日"拉成"后 3 个月"，收益是假的。
+7. 前复权数据内部做比值是安全的（同一份序列），跨年比较不会引入除权跳空。
 
 这不是预测。n 通常只有 5~20 年，统计意义有限，页面上必须明说。
 """
@@ -59,8 +63,8 @@ def _pct(a: float, b: float) -> float | None:
     return (a / b - 1.0) * 100.0
 
 
-def sign_of(n: int, avg_post: float | None, win_rate: float | None) -> dict:
-    """把「后窗历史平均 + 胜率」翻译成一个签。
+def sign_of(n: int, avg_hold: float | None, win_rate: float | None) -> dict:
+    """把「持有段历史平均收益 + 胜率」翻译成一个签。
 
     七档，阈值写死在这里，不随样本微调：
 
@@ -76,11 +80,11 @@ def sign_of(n: int, avg_post: float | None, win_rate: float | None) -> dict:
 
     样本 < 3 年直接不给方向；3~4 年给方向但加"样本薄"警告。
     """
-    if n < 3 or avg_post is None or win_rate is None:
+    if n < 3 or avg_hold is None or win_rate is None:
         return {"key": "na", "label": "样本不足", "tone": "muted",
                 "advice": f"可用样本只有 {n} 年，不给方向（少于 3 年一律不下结论）"}
 
-    wr, avg = win_rate, avg_post
+    wr, avg = win_rate, avg_hold
     conflict = (wr >= 0.60 and avg < 0) or (wr <= 0.40 and avg > 0)
     if wr >= 0.70 and avg >= 3:
         s = {"key": "ss", "label": "上上签", "tone": "up"}
@@ -99,13 +103,13 @@ def sign_of(n: int, avg_post: float | None, win_rate: float | None) -> dict:
 
     tail = f"（{n} 年样本，历史频率，不是预测）"
     if s["tone"] == "up":
-        s["advice"] = (f"历史上这 {n} 年，这个窗口 {wr * 100:.0f}% 收涨、平均 {avg:+.2f}%："
-                       "偏多，可考虑持仓或逢低吸") + tail
+        s["advice"] = (f"历史上这 {n} 年，这个持仓窗口 {wr * 100:.0f}% 赚钱、平均 {avg:+.2f}%："
+                       "偏多，可以照这个节奏考虑买") + tail
     elif s["tone"] == "down":
-        s["advice"] = (f"历史上这 {n} 年，这个窗口只有 {wr * 100:.0f}% 收涨、平均 {avg:+.2f}%："
-                       "偏空，别在这种窗口追高，可考虑先减一部分") + tail
+        s["advice"] = (f"历史上这 {n} 年，这个持仓窗口只有 {wr * 100:.0f}% 赚钱、平均 {avg:+.2f}%："
+                       "偏空，别照这个节奏追，反过来说这段更适合空仓等") + tail
     else:
-        s["advice"] = (f"历史上这 {n} 年，这个窗口 {wr * 100:.0f}% 收涨、平均 {avg:+.2f}%："
+        s["advice"] = (f"历史上这 {n} 年，这个持仓窗口 {wr * 100:.0f}% 赚钱、平均 {avg:+.2f}%："
                        "没有稳定方向，按你自己的计划走") + tail
     warns = []
     if n < 5:
@@ -117,25 +121,28 @@ def sign_of(n: int, avg_post: float | None, win_rate: float | None) -> dict:
     return s
 
 
-def seasonal_stats(df: pd.DataFrame, month: int, day: int, x: int = 3,
+def seasonal_stats(df: pd.DataFrame, month: int, day: int, x: int = 0, y: int = 3,
                    tol_days: int = 7, this_year: int | None = None,
                    live_close: float | None = None, max_bar_gap: int = 12) -> dict:
-    """算一只票的同历统计。
+    """算一只票的同历持仓统计。
 
     参数
     ----
     df        : 至少含 date / close 两列，按日期升序
-    month/day : 今天的月、日
-    x         : 前后各看几个交易日
-    this_year : 当年（会被排除出统计，单独作为"进行中的窗口"）
-    live_close: 当年锚点之后的最新收盘（用于展示"今年这段已经走了多少"）
-    max_bar_gap: 窗口内相邻两根 K 线允许的最大自然日间隔。超过就判定为停牌/数据缺口，
-                 该年整段作废（否则"后 3 个交易日"可能跨了 3 个月，收益是假的）。
-                 12 天 = 春节最长休市（1/23→2/3 是 11 天）再加余量。
+    month/day : 今天的月、日（锚点用）
+    x         : 锚点**前 x 个交易日**买入；x=0 就是锚点当天买入
+    y         : 锚点**后 y 个交易日**卖出；y=0 就是锚点当天卖出
+    this_year : 当年（会被排除出统计，单独作为"进行中的持仓"）
+    live_close: 当年买入日之后的最新收盘（展示"已经走了多少"用）
+    max_bar_gap: 窗口内相邻两根 K 线允许的最大自然日间隔，超过判定为停牌/数据缺口，整段作废
     """
-    x = max(1, min(int(x), 20))
-    if df is None or len(df) < x * 2 + 5:
-        return {"ok": False, "msg": "历史数据太少，算不了（至少需要 2x+5 根 K 线）"}
+    x = max(0, min(int(x), 20))
+    y = max(0, min(int(y), 20))
+    if x + y < 1:
+        return {"ok": False, "msg": "x 和 y 不能同时为 0（同一天买同一天卖，收益恒等于 0）"}
+    span = x + y
+    if df is None or len(df) < span + 6:
+        return {"ok": False, "msg": "历史数据太少，算不了（至少需要 x+y+6 根 K 线）"}
 
     df = df.sort_values("date").reset_index(drop=True)
     close = pd.to_numeric(df["close"], errors="coerce")
@@ -146,85 +153,84 @@ def seasonal_stats(df: pd.DataFrame, month: int, day: int, x: int = 3,
     live: dict | None = None
     gap_skip: list[int] = []          # 因停牌 / 数据缺口丢弃的年份
     short_skip: list[int] = []        # 窗口顶到数据两端（上市不足 / 数据起始）丢弃的年份
-    for y in sorted(anchors):
-        i = anchors[y]
-        if this_year is not None and y == this_year:
-            # 当年的窗口还没走完：只报"已经走了多少"，不进统计
-            base = float(close[i]) if pd.notna(close[i]) else None
-            later = None
-            for j in range(len(df) - 1, i, -1):
-                if pd.notna(close[j]):
-                    later = float(close[j])
-                    break
-            pre_base = i - x
-            pre = None
-            if pre_base >= 0 and pd.notna(close[pre_base]) and base:
-                pre = _pct(base, float(close[pre_base]))
-            done = (float(close[len(df) - 1]) if live_close is None else float(live_close))
-            live = {"year": y, "anchor": dates[i],
-                    "anchor_close": round(base, 3) if base else None,
-                    "pre": round(pre, 2) if pre is not None else None,
+    for yr in sorted(anchors):
+        i = anchors[yr]
+        b, s = i - x, i + y
+
+        if this_year is not None and yr == this_year:
+            # 当年的持仓还没走完：只报"已经走了多少"，不进统计
+            if b < 0:
+                continue
+            base = float(close[b]) if pd.notna(close[b]) else None
+            last = len(df) - 1
+            done = (float(close[last]) if live_close is None else float(live_close))
+            live = {"year": yr, "anchor": dates[i],
+                    "buy_date": dates[b],
+                    "sell_date": dates[s] if s < len(df) else None,
+                    "buy_close": round(base, 3) if base else None,
                     "so_far": round(_pct(done, base), 2) if (base and done) else None,
-                    "bars_done": len(df) - 1 - i, "bars_need": x}
+                    "bars_done": last - b, "bars_need": span}
             continue
 
-        j0, j1 = i - x, i + x
-        if j0 < 0 or j1 >= len(df):
-            short_skip.append(y)
+        if b < 0 or s >= len(df):
+            short_skip.append(yr)
             continue
         # 窗口连续性：中间只要有一根 K 线隔了 max_bar_gap 天以上，就是停牌/缺口，整段作废
         try:
-            wd = [datetime.strptime(dates[k], "%Y-%m-%d") for k in range(j0, j1 + 1)]
+            wd = [datetime.strptime(dates[k], "%Y-%m-%d") for k in range(b, s + 1)]
         except ValueError:
-            gap_skip.append(y)
+            gap_skip.append(yr)
             continue
         if max((wd[k + 1] - wd[k]).days for k in range(len(wd) - 1)) > max_bar_gap:
-            gap_skip.append(y)
+            gap_skip.append(yr)
             continue
-        c0, c1, c2 = float(close[j0]), float(close[i]), float(close[j1])
+        c0, c1, c2 = float(close[b]), float(close[i]), float(close[s])
         if not (c0 and c1 and c2):
-            gap_skip.append(y)
+            gap_skip.append(yr)
             continue
-        rows.append({"year": y, "anchor": dates[i],
-                     "pre": round(_pct(c1, c0), 2),
-                     "post": round(_pct(c2, c1), 2),
-                     "win": round(_pct(c2, c0), 2)})
+        rows.append({"year": yr, "anchor": dates[i],
+                     "buy_date": dates[b], "sell_date": dates[s],
+                     "seg1": round(_pct(c1, c0), 2), "seg2": round(_pct(c2, c1), 2),
+                     "hold": round(_pct(c2, c0), 2)})
 
     if not rows:
         return {"ok": False, "live": live, "gap_skip": gap_skip,
-                "msg": (f"按「{month:02d}-{day:02d} ± {tol_days} 天」在历史里没找到可用的完整窗口"
+                "msg": (f"按「{month:02d}-{day:02d}」前 {x} 买 / 后 {y} 卖，在历史里没找到可用的完整窗口"
                         + (f"（{len(gap_skip)} 年因停牌/数据缺口被排除）" if gap_skip else ""))}
 
     n = len(rows)
-    posts = [r["post"] for r in rows]
-    wins = [r["win"] for r in rows]
-    pres = [r["pre"] for r in rows]
-    up_n = sum(1 for v in posts if v > 0)
-    avg_post = sum(posts) / n
-    avg_win = sum(wins) / n
-    avg_pre = sum(pres) / n
+    holds = [r["hold"] for r in rows]
+    seg1s = [r["seg1"] for r in rows]
+    seg2s = [r["seg2"] for r in rows]
+    up_n = sum(1 for v in holds if v > 0)
+    avg_hold = sum(holds) / n
     wr = up_n / n
-    best = max(rows, key=lambda r: r["post"])
-    worst = min(rows, key=lambda r: r["post"])
+    best = max(rows, key=lambda r: r["hold"])
+    worst = min(rows, key=lambda r: r["hold"])
+    srt = sorted(holds)
+    median = srt[n // 2] if n % 2 else (srt[n // 2 - 1] + srt[n // 2]) / 2
 
     return {
         "ok": True,
-        "month": month, "day": day, "x": x, "tol_days": tol_days,
-        "n": n, "x_axis": f"±{x} 交易日",
-        "avg_pre": round(avg_pre, 2), "avg_post": round(avg_post, 2), "avg_win": round(avg_win, 2),
+        "month": month, "day": day, "x": x, "y": y,
+        "plan": f"前 {x} 天买入 → 后 {y} 天卖出" + ("（今天买）" if x == 0 else ""),
+        "n": n,
+        "avg_hold": round(avg_hold, 2),
+        "avg_seg1": round(sum(seg1s) / n, 2), "avg_seg2": round(sum(seg2s) / n, 2),
         "win_rate": round(wr * 100, 1), "up_years": up_n, "down_years": n - up_n,
-        "post_max": best, "post_min": worst,
-        "median_post": round(sorted(posts)[n // 2] if n % 2 else
-                             (sorted(posts)[n // 2 - 1] + sorted(posts)[n // 2]) / 2, 2),
+        "median_hold": round(median, 2),
+        "best": best, "worst": worst,
         "rows": rows,
-        "sign": sign_of(n, avg_post, wr),
+        "sign": sign_of(n, avg_hold, wr),
         "live": live,
         "gap_skip": gap_skip, "short_skip": short_skip,
         "max_bar_gap": max_bar_gap,
-        "note": ("口径：每年取最接近「今天月日」的交易日，前后各 " + str(x) +
-                 " 个交易日；窗口内相邻两根 K 线间隔超过 " + str(max_bar_gap) +
-                 " 天（停牌 / 数据缺口）的年份整段作废；只算后窗已走完的年份，当年单列不计入。"
-                 f"样本 {n} 年（{rows[0]['year']}–{rows[-1]['year']}）"
+        "note": ("口径：每年取最接近该月日的交易日做锚点，" +
+                 ("锚点当天买入" if x == 0 else f"锚点前 {x} 个交易日买入") + "、" +
+                 ("锚点当天卖出" if y == 0 else f"锚点后 {y} 个交易日卖出") +
+                 f"；窗口内相邻两根 K 线间隔超过 {max_bar_gap} 天（停牌 / 数据缺口）的年份整段作废；"
+                 f"只算卖出日已在历史上的年份，当年单列不计入。样本 {n} 年"
+                 f"（{rows[0]['year']}–{rows[-1]['year']}）"
                  + (f"；另有 {len(gap_skip)} 年因停牌/缺口被排除（{gap_skip[0]}–{gap_skip[-1]}）" if gap_skip else "")
                  + "，是历史频率不是预测。"),
     }
