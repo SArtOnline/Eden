@@ -20,7 +20,7 @@
 """
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 
@@ -81,25 +81,25 @@ def sign_of(n: int, avg_hold: float | None, win_rate: float | None) -> dict:
     样本 < 3 年直接不给方向；3~4 年给方向但加"样本薄"警告。
     """
     if n < 3 or avg_hold is None or win_rate is None:
-        return {"key": "na", "label": "样本不足", "tone": "muted",
+        return {"key": "na", "label": "样本不足", "tone": "muted", "rank": 0,
                 "advice": f"可用样本只有 {n} 年，不给方向（少于 3 年一律不下结论）"}
 
     wr, avg = win_rate, avg_hold
     conflict = (wr >= 0.60 and avg < 0) or (wr <= 0.40 and avg > 0)
     if wr >= 0.70 and avg >= 3:
-        s = {"key": "ss", "label": "上上签", "tone": "up"}
+        s = {"key": "ss", "label": "上上签", "tone": "up", "rank": 7}
     elif wr >= 0.60 and avg >= 1.5:
-        s = {"key": "s", "label": "上签", "tone": "up"}
+        s = {"key": "s", "label": "上签", "tone": "up", "rank": 6}
     elif wr >= 0.55 and avg >= 0.5:
-        s = {"key": "sj", "label": "小吉", "tone": "up"}
+        s = {"key": "sj", "label": "小吉", "tone": "up", "rank": 5}
     elif wr <= 0.30 and avg <= -3:
-        s = {"key": "xx", "label": "下下签", "tone": "down"}
+        s = {"key": "xx", "label": "下下签", "tone": "down", "rank": 1}
     elif wr <= 0.40 and avg <= -1.5:
-        s = {"key": "x", "label": "下签", "tone": "down"}
+        s = {"key": "x", "label": "下签", "tone": "down", "rank": 2}
     elif wr <= 0.45 and avg <= -0.5:
-        s = {"key": "xj", "label": "小凶", "tone": "down"}
+        s = {"key": "xj", "label": "小凶", "tone": "down", "rank": 3}
     else:
-        s = {"key": "mid", "label": "中签", "tone": "muted"}
+        s = {"key": "mid", "label": "中签", "tone": "muted", "rank": 4}
 
     tail = f"（{n} 年样本，历史频率，不是预测）"
     if s["tone"] == "up":
@@ -233,4 +233,170 @@ def seasonal_stats(df: pd.DataFrame, month: int, day: int, x: int = 0, y: int = 
                  f"（{rows[0]['year']}–{rows[-1]['year']}）"
                  + (f"；另有 {len(gap_skip)} 年因停牌/缺口被排除（{gap_skip[0]}–{gap_skip[-1]}）" if gap_skip else "")
                  + "，是历史频率不是预测。"),
+    }
+
+
+# ---------------------------------------------------------------- 自动抽
+# 未来 N 天里，把「每个候选买入日 × 每个持有天数」都按上面同一套口径算一遍，
+# 取历史签最好的那个组合。口径与 seasonal_stats 完全一致（锚点 / 停牌过滤 / 当年排除），
+# 只是把 x 固定为 0（候选买入日当天买），把月-日换成候选日的月-日。
+
+_DOY = (0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)
+
+
+def _doy(m: int, d: int) -> int:
+    """月-日 → 一年中的第几天（按非闰年，2-29 顺延到 60 不影响 ±7 天判定）。"""
+    return _DOY[max(1, min(m, 12)) - 1] + d
+
+
+def _prep(df: pd.DataFrame):
+    """把 date/close 预处理成查表用的数组，供 30×N 次组合扫描复用。"""
+    d = df.sort_values("date").reset_index(drop=True)
+    dates = d["date"].astype(str).tolist()
+    doys, years, ords = [], [], []
+    for ds in dates:
+        try:
+            y, m, dd = int(ds[0:4]), int(ds[5:7]), int(ds[8:10])
+            doys.append(_doy(m, dd))
+            years.append(y)
+            ords.append(datetime(y, m, dd).toordinal())
+        except Exception:  # noqa: BLE001
+            doys.append(-9999)
+            years.append(0)
+            ords.append(0)
+    close = pd.to_numeric(d["close"], errors="coerce").tolist()
+    gaps = [ords[k + 1] - ords[k] for k in range(len(ords) - 1)]
+    return dates, doys, years, close, gaps, ords
+
+
+def _anchors_doy(doys: list[int], years: list[int], target_doy: int, tol_days: int) -> dict:
+    """同 _anchors，但对已解析好的 doy 数组工作，避免 30 次重复解析日期字符串。"""
+    best: dict[int, tuple[int, int]] = {}
+    for i, dy in enumerate(doys):
+        yr = years[i]
+        if not yr or dy < 0:
+            continue
+        gap = abs(dy - target_doy)
+        if gap > tol_days:
+            continue
+        cur = best.get(yr)
+        if cur is None or gap < cur[0]:
+            best[yr] = (gap, i)
+    return best
+
+
+def scan_best_windows(df: pd.DataFrame, start, days: int = 30, y_max: int = 15,
+                      tol_days: int = 7, this_year: int | None = None,
+                      max_bar_gap: int = 12, min_n: int = 3, topk: int = 6) -> dict:
+    """未来 `days` 天内，每个候选买入日 × 1..y_max 个持有天数，全扫一遍，挑签最好的。
+
+    返回
+    ----
+    top       : 按「签档位 → 持有均值 → 样本年数」降序的前 topk 个组合
+    scanned   : 扫了多少个组合、其中多少个有 >= min_n 年样本
+    skipped   : 被跳过的非交易日（周末）天数
+    """
+    if df is None or len(df) < y_max + 8:
+        return {"ok": False, "msg": "历史数据太少，扫不了"}
+
+    dates, doys, years, close, gaps, ords = _prep(df)
+    n_bar = len(dates)
+    days = max(5, min(int(days), 60))
+    y_max = max(1, min(int(y_max), 20))
+
+    d0 = start if isinstance(start, date) else datetime.strptime(str(start), "%Y-%m-%d").date()
+    cands, skipped = [], []
+    for k in range(days):
+        c = d0 + timedelta(days=k)
+        if c.weekday() >= 5:            # 周六周日必然不是交易日，直接跳过
+            skipped.append(c.isoformat())
+            continue
+        cands.append(c)
+
+    combos = 0
+    usable = 0
+    out: list[dict] = []
+    base_year = this_year if this_year else 9999
+    for c in cands:
+        tdoy = _doy(c.month, c.day)
+        anchors = _anchors_doy(doys, years, tdoy, tol_days)
+        for y in range(1, y_max + 1):
+            holds: list[tuple[float, int]] = []
+            gaps_hit, gsum, gn = [], 0, 0
+            for yr in sorted(anchors):
+                gap0, i = anchors[yr]
+                s = i + y
+                if this_year is not None and yr == this_year:
+                    continue                      # 当年走完没有都不进统计
+                if s >= n_bar:
+                    continue
+                # 窗口 [i, i+y] 内相邻 K 线最大自然日间隔
+                if y > 0:
+                    mg = max(gaps[i:s])
+                    if mg > max_bar_gap:
+                        gaps_hit.append(yr)
+                        continue
+                c0, c1 = close[i], close[s]
+                if not (c0 and c1):
+                    gaps_hit.append(yr)
+                    continue
+                holds.append(((c1 / c0 - 1.0) * 100.0, yr))
+                gsum += gap0
+                gn += 1
+            combos += 1
+            if len(holds) < min_n:
+                continue
+            usable += 1
+            nn = len(holds)
+            vals = [h for h, _ in holds]
+            avg = sum(vals) / nn
+            wr = sum(1 for v in vals if v > 0) / nn
+            srt = sorted(vals)
+            med = srt[nn // 2] if nn % 2 else (srt[nn // 2 - 1] + srt[nn // 2]) / 2
+            mx_h, mx_y = max(holds, key=lambda t: t[0])
+            mn_h, mn_y = min(holds, key=lambda t: t[0])
+            # 近 5 年单列：防止远古一次暴涨（次新股/重组）把 10 年均值撑起来
+            recent = [v for v, yr in holds if yr >= base_year - 5]
+            r5 = None
+            if len(recent) >= 3:
+                r5 = {"n": len(recent), "avg": round(sum(recent) / len(recent), 2),
+                      "win": round(sum(1 for v in recent if v > 0) / len(recent) * 100, 1)}
+            sg = sign_of(nn, avg, wr)
+            out.append({
+                "md": f"{c.month:02d}-{c.day:02d}",
+                "date": c.isoformat(),
+                "weekday": "一二三四五六日"[c.weekday()],
+                "days_ahead": (c - d0).days,
+                "y": y, "n": nn,
+                "avg_hold": round(avg, 2), "win_rate": round(wr * 100, 1),
+                "median_hold": round(med, 2),
+                "up_years": sum(1 for v in vals if v > 0),
+                "max_hold": round(mx_h, 2), "max_year": mx_y,
+                "min_hold": round(mn_h, 2), "min_year": mn_y,
+                "recent5": r5,
+                "anchor_gap_avg": round(gsum / gn, 1) if gn else None,
+                "gap_skip": gaps_hit,
+                "sign": sg,
+            })
+
+    # 排序：**中位数优先** → 样本是否够 5 年 → 胜率 → 样本年数。
+    # 刻意不用均值排：中文在线 01-22 持 15 日的均值 +39%，全是 2015 年单年 +318% 撑的，中位数只有 +8.3%。
+    # 也不让签档位（由均值+胜率算出）压过中位数：否则"中位数 +5% 但被单年暴跌拉成负均值"的组合会被排到
+    # "中位数 +2%、均值 +2%" 的组合后面，与"按中位数排序"的要求相反。签只作为展示列。
+    out.sort(key=lambda r: (-r["median_hold"], r["n"] < 5,
+                            -r["win_rate"], -r["n"]))
+    top = out[:topk]
+    return {
+        "ok": True,
+        "top": top,
+        "best": top[0] if top else None,
+        "scanned": {"days": days, "y_max": y_max, "combos": combos, "usable": usable,
+                    "cand_days": len(cands), "skipped_weekend": len(skipped)},
+        "note": (f"扫了未来 {days} 天里 {len(cands)} 个工作日 × 1~{y_max} 个持有天数 = {combos} 个组合，"
+                 f"其中 {usable} 个有 ≥{min_n} 年可用样本；排序＝**中位数** → 样本是否够 5 年 → 胜率 → 样本年数"
+                 "（不按均值排，也不让签档位压过中位数：一次暴涨就能把均值拉爆，例如中文在线 2015 年单年 +318%、"
+                 "均值 +39% 而中位数只有 +8.3%；「最大单年」「最小单年」两列并排看，能直接看出均值是被哪一年带偏的）。"
+                 "候选日只跳过了周末，没扣法定节假日（春节/国庆前后实际交易日会差几天，"
+                 "锚点平均偏移能看出这件事）；每个组合仍是历史频率，不是预测，"
+                 "而且这是从上百个组合里挑出来的最优值，本身带选择性偏差。"),
     }

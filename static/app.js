@@ -3594,6 +3594,143 @@ $('#seasonalX').onchange = loadSeasonal;
 $('#seasonalY').onchange = loadSeasonal;
 $('#seasonalMd').onchange = loadSeasonal;
 
+/* ---------------- 自动抽：未来 N 天 × 持有 y 天，全扫一遍挑签最好的 ---------------- */
+let AUTOPICK_ROWS = [];
+let autoPick = '';
+
+const buyLabel = (c) => `${c.date.slice(5)} 周${c.weekday}<span class="muted" style="font-size:11px"> +${c.days_ahead}天</span>`;
+
+/* 近 5 年一栏：没有足够样本就给「—」，不拿 3 年以下硬凑 */
+function r5Cell(r5) {
+  if (!r5) return '<span class="muted">—</span>';
+  return `${signPct(r5.avg)}<span class="muted" style="font-size:11px"> ${r5.win}%（${r5.n}年）</span>`;
+}
+/* 最大单年：把最夸张那一年点出来，让人看到均值是被谁拉的 */
+function maxCell(c) {
+  if (c.max_hold == null) return '<span class="muted">—</span>';
+  const tag = c.max_hold >= 40 ? ' <span style="color:#e0b34d;font-size:11px">拉均值</span>' : '';
+  return `${signPct(c.max_hold)}<span class="muted" style="font-size:11px"> ${c.max_year}${tag}</span>`;
+}
+/* 最小单年：哪个年份跌得最狠——它和「最大单年」一起看，才知道均值为什么不可信 */
+function minCell(c) {
+  if (c.min_hold == null) return '<span class="muted">—</span>';
+  const tag = c.min_hold <= -25 ? ' <span style="color:#e0b34d;font-size:11px">压均值</span>' : '';
+  return `${signPct(c.min_hold)}<span class="muted" style="font-size:11px"> ${c.min_year}${tag}</span>`;
+}
+
+function renderAutoDetail(code) {
+  const box = $('#autoDetail');
+  const r = AUTOPICK_ROWS.find((x) => x.code === code);
+  if (!r || !r.ok) { box.innerHTML = ''; return; }
+  const rows = r.top || [];
+  box.innerHTML = `
+    <div class="card-head" style="margin-top:14px;font-size:13px">
+      ${r.name}（${r.code}）· 未来 ${r.scanned.days} 天里签最好的前 ${rows.length} 个组合
+      <span class="muted">扫了 ${r.scanned.combos} 个组合，${r.scanned.usable} 个有 ≥3 年样本
+      · 跳过 ${r.scanned.skipped_weekend} 个周末日</span>
+    </div>
+    <div class="table-wrap"><table class="tbl-compact"><thead><tr>
+      <th>买入日</th><th>持有卖出</th><th>签</th><th>样本(年)</th><th>持有均值</th><th>胜率</th>
+      <th>中位数</th><th>最大单年</th><th>最小单年</th><th>锚点平均偏移</th><th>停牌排除</th>
+    </tr></thead><tbody>${rows.map((c) => `<tr>
+      <td>${buyLabel(c)}</td>
+      <td>+${c.y} 个交易日后</td>
+      <td>${signTag(c.sign)}</td>
+      <td>${c.n}</td>
+      <td>${signPct(c.avg_hold)}</td>
+      <td>${c.win_rate}%<span class="muted" style="font-size:11px"> ${c.up_years}赚/${c.n - c.up_years}亏</span></td>
+      <td>${signPct(c.median_hold)}</td>
+      <td>${maxCell(c)}</td>
+      <td>${minCell(c)}</td>
+      <td>${c.anchor_gap_avg == null ? '—' : c.anchor_gap_avg + ' 天'}</td>
+      <td class="muted" style="font-size:11px">${(c.gap_skip || []).length ? c.gap_skip.join('、') : '—'}</td>
+    </tr>`).join('')}</tbody></table></div>
+    <div class="hint" style="margin-top:6px;color:#8b9bb4">${r.note || ''}</div>`;
+}
+
+async function loadAutoPick() {
+  const btn = $('#autoBtn');
+  const days = Math.max(5, Math.min(parseInt($('#autoDays').value || '30', 10) || 30, 60));
+  const ymax = Math.max(1, Math.min(parseInt($('#autoYmax').value || '15', 10) || 15, 20));
+  btn.disabled = true; btn.textContent = '扫描中…';
+  try {
+    const r = await api(`/api/seasonal/auto?days=${days}&ymax=${ymax}`);
+    AUTOPICK_ROWS = r.items || [];
+    $('#autoMeta').textContent = `（${r.today} ${r.clock} 起算，未来 ${r.days} 天 × 持有 1~${r.ymax} 个交易日）`;
+    $('#autoScanInfo').textContent = r.combos ? `共扫 ${r.combos} 个组合 · ${r.ok_count}/${AUTOPICK_ROWS.length} 只有结论` : '';
+
+    if (!AUTOPICK_ROWS.length) {
+      $('#autoPoolTable tbody').innerHTML = '';
+      $('#autoTable tbody').innerHTML = '';
+      $('#autoPoolNote').textContent = r.error || '自选股是空的';
+      $('#autoDetail').innerHTML = '';
+      return;
+    }
+
+    const pool = r.pool || [];
+    $('#autoPoolNote').textContent = pool.length
+      ? `前 ${pool.length} 条 · 同一只票可能占多条（不同买入日/持有天数）`
+      : '没有可用组合';
+    $('#autoPoolTable tbody').innerHTML = pool.map((c, i) => `<tr>
+      <td>${i + 1}</td>
+      <td class="code-cell" data-code="${c.code}" data-name="${c.name}">${c.code}</td>
+      <td>${c.name}</td>
+      <td>${buyLabel(c)}</td>
+      <td>+${c.y} 日</td>
+      <td>${signTag(c.sign)}</td>
+      <td>${c.n}</td>
+      <td>${signPct(c.median_hold)}</td>
+      <td>${signPct(c.avg_hold)}</td>
+      <td>${c.win_rate}%</td>
+      <td>${maxCell(c)}</td>
+      <td>${minCell(c)}</td>
+      <td>${r5Cell(c.recent5)}</td>
+    </tr>`).join('');
+
+    $('#autoTable tbody').innerHTML = AUTOPICK_ROWS.map((it) => {
+      if (!it.ok || !it.best) {
+        return `<tr><td class="code-cell" data-code="${it.code}" data-name="${it.name}">${it.code}</td>
+          <td>${it.name}</td><td colspan="10" style="color:#8b9bb4">${it.msg || '扫不出可用组合'}</td></tr>`;
+      }
+      const b = it.best;
+      return `<tr class="autopick-row" data-code="${it.code}">
+        <td class="code-cell" data-code="${it.code}" data-name="${it.name}">${it.code}</td>
+        <td>${it.name}</td>
+        <td><b>${buyLabel(b)}</b></td>
+        <td>+${b.y} 个交易日</td>
+        <td>${signTag(b.sign)}</td>
+        <td>${b.n}</td>
+        <td>${signPct(b.median_hold)}</td>
+        <td>${signPct(b.avg_hold)}</td>
+        <td>${b.win_rate}%<span class="muted" style="font-size:11px"> ${b.up_years}赚/${b.n - b.up_years}亏</span></td>
+        <td>${maxCell(b)}</td>
+        <td>${minCell(b)}</td>
+        <td>${r5Cell(b.recent5)}</td>
+      </tr>`;
+    }).join('');
+
+    $$('#autoTable .code-cell, #autoPoolTable .code-cell').forEach((td) => td.onclick = (e) => {
+      e.stopPropagation();
+      autoPick = td.dataset.code;
+      selectCode(td.dataset.code, td.dataset.name);
+    });
+    $$('#autoTable tr.autopick-row').forEach((tr) => tr.onclick = () => {
+      autoPick = tr.dataset.code;
+      $$('#autoTable tr.autopick-row').forEach((x2) => x2.classList.toggle('picked', x2 === tr));
+      renderAutoDetail(tr.dataset.code);
+    });
+    if (autoPick && AUTOPICK_ROWS.some((x2) => x2.code === autoPick)) renderAutoDetail(autoPick);
+    else $('#autoDetail').innerHTML = '';
+  } catch (e) {
+    toast('自动抽失败：' + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = '开始扫';
+  }
+}
+$('#autoBtn').onclick = loadAutoPick;
+$('#autoDays').onchange = loadAutoPick;
+$('#autoYmax').onchange = loadAutoPick;
+
 $('#scSub2Back').onclick = () => renderRankAll();
 
 /* ---------------- 产业链关联图谱（行情页：当前标的 ↔ 上下游关联股） ---------------- */

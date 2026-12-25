@@ -962,6 +962,72 @@ def _local_df(code: str, adjust: str = "qfq") -> pd.DataFrame | None:
     return df.sort_values("date").reset_index(drop=True)
 
 
+@app.route("/api/seasonal/auto")
+def api_seasonal_auto():
+    """自动抽：未来 days 天内，每个候选买入日 × 1..ymax 个持有天数，全程按抽签口径扫一遍，
+    每只票给出历史签最好的组合，另给一张跨股票的总榜。
+
+    参数：codes（空＝全部自选）、days（默认 30，5~60）、ymax（默认 15，1~20）。
+    """
+    codes = [c.strip() for c in (request.args.get("codes") or "").split(",") if c.strip()]
+    if not codes:
+        codes = [r["code"] for r in load_watch()]
+    if not codes:
+        return jsonify({"items": [], "error": "自选股是空的，先在行情页「＋ 加入自选」几只"}), 200
+    try:
+        days = max(5, min(int(request.args.get("days") or 30), 60))
+    except ValueError:
+        days = 30
+    try:
+        ymax = max(1, min(int(request.args.get("ymax") or 15), 20))
+    except ValueError:
+        ymax = 15
+
+    today = datetime.now()
+    start = today.date()
+    items, pool = [], []
+    for c in codes[:40]:
+        nm = clean_name(name_of(c) or c)
+        df = _local_df(c)
+        if df is None:
+            items.append({"code": c, "name": nm, "ok": False,
+                          "msg": "本地没有这只票的缓存，先去行情页补一次数据"})
+            continue
+        try:
+            r = sea.scan_best_windows(df, start, days=days, y_max=ymax, this_year=today.year)
+        except Exception as e:  # noqa: BLE001
+            items.append({"code": c, "name": nm, "ok": False, "msg": f"扫不了：{str(e)[:100]}"})
+            continue
+        r["code"], r["name"] = c, nm
+        items.append(r)
+        if r.get("ok") and r.get("best"):
+            b = dict(r["best"])
+            b["code"], b["name"] = c, nm
+            pool.append(b)
+
+    # 排序按中位数（用户口径）：中位数 → 样本是否够 5 年 → 胜率 → 均值。
+    # 不按签档位、也不按均值——签档位是均值+胜率算出来的，会让"中位数高但被单年暴跌拉成负均值"的组合沉底。
+    items.sort(key=lambda r: (not r.get("ok"),
+                              (r.get("best") or {}).get("n", 0) < 5,
+                              -(r.get("best") or {}).get("median_hold", -999),
+                              -(r.get("best") or {}).get("win_rate", -999),
+                              -(r.get("best") or {}).get("avg_hold", -999)))
+    pool.sort(key=lambda b: (b["n"] < 5, -b["median_hold"], -b["win_rate"], -b["avg_hold"], -b["n"]))
+
+    okn = sum(1 for r in items if r.get("ok"))
+    combos = sum((r.get("scanned") or {}).get("combos", 0) for r in items if r.get("ok"))
+    return jsonify({
+        "items": items, "pool": pool[:15],
+        "days": days, "ymax": ymax,
+        "today": today.strftime("%Y-%m-%d"), "clock": today.strftime("%H:%M"),
+        "ok_count": okn, "combos": combos,
+        "note": (f"{len(items)} 只票，每只扫未来 {days} 天内的工作日 × 1~{ymax} 个持有天数，"
+                 f"合计 {combos} 个组合；排序＝**中位数** → 样本是否够 5 年 → 胜率 → 均值"
+                 "（不按均值、也不让签档位压过中位数）。"
+                 "候选日只跳过了周末，没扣法定节假日；都是历史频率，不是预测。"),
+    }), 200
+
+
 @app.route("/api/seasonal")
 def api_seasonal():
     """自选股抽签：前 x 天买入、后 y 天卖出（x=0 就是该天买入）。

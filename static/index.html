@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>A股量化终端 · 分析 / 回测 / 选股</title>
-<link rel="stylesheet" href="/static/style.css?v=20261225b4">
+<link rel="stylesheet" href="/static/style.css?v=20261225b5">
 </head>
 <body>
 <header class="topbar">
@@ -572,6 +572,42 @@
       <th>持有收益均值</th><th>赚钱年数</th><th>中位数</th><th>今年这段</th><th>依据</th>
     </tr></thead><tbody></tbody></table></div>
     <div id="seasonalDetail"></div>
+
+    <div style="border-top:1px solid #1e2a3a;margin:16px 0 10px"></div>
+    <div class="card-head" style="font-size:13.5px">🎲 自动抽 · 未来 N 天里哪天买、持多久最"好运"
+      <span class="muted" id="autoMeta">（把未来每个工作日的「当天买入 → 持 y 天卖」全扫一遍，<b>按中位数</b>挑最好的）</span>
+      <button class="btn ghost small" id="autoBtn">开始扫</button>
+    </div>
+    <div class="toolbar" style="margin:0 0 8px;padding:0;background:transparent;border:none">
+      <div class="field"><label>未来多少天</label>
+        <input id="autoDays" type="number" min="5" max="60" step="1" value="30" style="width:88px">
+      </div>
+      <div class="field"><label>最多持有几个交易日</label>
+        <input id="autoYmax" type="number" min="1" max="20" step="1" value="15" style="width:88px">
+      </div>
+      <div class="field"><label>&nbsp;</label><span class="muted" id="autoScanInfo"></span></div>
+    </div>
+    <div class="hint" id="autoHint" style="margin:-2px 0 10px">
+      口径与上面的抽签<b>完全同一套</b>：候选日的月-日 → 每年取最接近它的交易日做锚点 → 当天买入、持 y 个交易日卖出 →
+      只统计卖出日已走完的年份 → 窗口内相邻 K 线间隔 &gt;12 天（停牌/缺口）整年作废。差别只是<b>把 30 天 × 15 个 y 全跑一遍</b>。
+      排序：<b>中位数 → 样本是否够 5 年 → 胜率 → 均值</b>。<b>不按均值排，也不让签档位压过中位数</b>——
+      一次暴涨就能把均值拉爆（中文在线 2015 年单年 +318%，均值 +39% 而中位数只有 +8.3%），
+      所以「最大单年」「最小单年」两列独立摆出来，能直接看出均值是被哪一年带偏的。
+      签仍按均值+胜率算（另一套口径），只做参考列：<b>它会和排序不同步，排序以中位数为准</b>。
+      候选日只跳过周末，没扣法定节假日。
+      <b>这是从上百个组合里挑出来的最优值，本身带选择性偏差</b>，历史频率 ≠ 预测。
+    </div>
+    <div class="card-head" style="font-size:12.5px;color:#9fb0c8">跨股票总榜 <span class="muted" id="autoPoolNote"></span></div>
+    <div class="table-wrap"><table id="autoPoolTable" class="tbl-compact"><thead><tr>
+      <th>#</th><th>代码</th><th>名称</th><th>买入日</th><th>持有</th><th>签</th>
+      <th>样本(年)</th><th>中位数</th><th>均值</th><th>胜率</th><th>最大单年</th><th>最小单年</th><th>近5年</th>
+    </tr></thead><tbody></tbody></table></div>
+    <div class="card-head" style="font-size:12.5px;color:#9fb0c8;margin-top:14px">每只票的最佳组合 <span class="muted">（按中位数排；点行展开该票前 6 个组合）</span></div>
+    <div class="table-wrap"><table id="autoTable" class="tbl-compact"><thead><tr>
+      <th>代码</th><th>名称</th><th>最佳买入日</th><th>持有后卖</th><th>签</th>
+      <th>样本(年)</th><th>中位数</th><th>均值</th><th>胜率</th><th>最大单年</th><th>最小单年</th><th>近5年</th>
+    </tr></thead><tbody></tbody></table></div>
+    <div id="autoDetail"></div>
   </div>
 </section>
 
@@ -708,7 +744,7 @@
 
 <div id="toast" class="toast hidden"></div>
 <script src="/static/echarts.min.js"></script>
-<script src="/static/app.js?v=20261225b4"></script>
+<script src="/static/app.js?v=20261225b5"></script>
 </body>
 </html>
 
