@@ -179,7 +179,22 @@ def main() -> int:
     subprocess.run(["git", "remote", "remove", "origin"], capture_output=True)
     subprocess.run(["git", "remote", "add", "origin", ssh_url], check=False)
     subprocess.run(["git", "branch", "-M", args.branch], check=False)
-    subprocess.run(["git", "fetch", "origin"], check=False)
+    subprocess.run(["git", "fetch", "origin"], capture_output=True)
+
+    # 6. 让本地 HEAD 与远端同源：API 建的提交是独立 root，本地也有一个 root，
+    #    两者内容相同但不是同一条历史。tree 一致时直接把本地分支指到远端提交，
+    #    `git status` 仍然是干净的，之后 commit + push 就能正常接上。
+    def _tree(ref: str) -> str:
+        r = subprocess.run(["git", "rev-parse", f"{ref}^{{tree}}"], capture_output=True, text=True)
+        return r.stdout.strip()
+
+    local_tree, remote_tree = _tree("HEAD"), _tree(f"origin/{args.branch}")
+    if local_tree and local_tree == remote_tree:
+        subprocess.run(["git", "reset", "--hard", f"origin/{args.branch}"], capture_output=True)
+        print(f"本地已对齐远端提交（tree {local_tree[:10]} 一致）")
+    else:
+        print(f"!! 本地 tree({local_tree[:10]}) 与远端({remote_tree[:10]}) 不一致，没有自动重置。"
+              f"需要时手动：git reset --hard origin/{args.branch}")
 
     print("\n完成：")
     print(f"  页面   {info['html_url']}")
