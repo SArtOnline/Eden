@@ -1,5 +1,6 @@
 @echo off
 chcp 936 >nul
+set "PYTHONIOENCODING=gbk"
 title Aπ…¡øªØ÷’∂À
 cd /d "%~dp0"
 
