@@ -1,0 +1,14 @@
+# 脚本类：永远以 CRLF 检出，避免 cmd.exe 读到 LF 换行的 .bat 直接报错
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+*.ps1   text eol=crlf
+# 其余文本保持仓库内 LF
+*.py    text eol=lf
+*.js    text eol=lf
+*.css   text eol=lf
+*.html  text eol=lf
+*.md    text eol=lf
+*.json  text eol=lf
+# 图片按二进制处理
+*.png   binary
+*.jpg   binary
