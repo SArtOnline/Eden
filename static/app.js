@@ -429,7 +429,7 @@ function rfLine(s) {
   const tgt = s.target ? `｜目标 ${s.target}` : '';
   const bk = (s.bulk && s.bulk.filled)
     ? `｜批量直填 ${s.bulk.filled}/${s.bulk.cand}（${s.bulk.seconds}s，${s.bulk.batches} 批）` : '';
-  const sk = (s.sinak && (s.sinak.filled || s.sinak.skipped))
+  const sk = (s.sinak && s.sinak.filled)
     ? `｜新浪日线 ${s.sinak.filled}/${s.sinak.cand} 只（${s.sinak.rows} 根，${s.sinak.seconds}s，剩 ${s.sinak.left} 只走慢路径）` : '';
   return { base, text: base + tgt + bk + sk };
 }
