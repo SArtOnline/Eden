@@ -421,11 +421,17 @@ function rfReset() {
   btn.disabled = false; btn.textContent = '⟳ 补全部最新';
 }
 
+const RF_STAGE = { scan: '扫尾部', bulk: '批量直填', sinak: '新浪日线补多根', slow: '单只补齐' };
+
 function rfLine(s) {
   const nd = s.nodata ? `｜源里没这票 ${s.nodata}` : '';
   const base = `${s.done}/${s.total}｜补到新日期 ${s.advanced} 只（新增 ${s.added} 根）｜源没新数据 ${s.changed}｜无需更新 ${s.skipped}${nd}｜为保历史拦下 ${s.blocked}｜失败 ${s.fail}`;
   const tgt = s.target ? `｜目标 ${s.target}` : '';
-  return { base, text: base + tgt };
+  const bk = (s.bulk && s.bulk.filled)
+    ? `｜批量直填 ${s.bulk.filled}/${s.bulk.cand}（${s.bulk.seconds}s，${s.bulk.batches} 批）` : '';
+  const sk = (s.sinak && (s.sinak.filled || s.sinak.skipped))
+    ? `｜新浪日线 ${s.sinak.filled}/${s.sinak.cand} 只（${s.sinak.rows} 根，${s.sinak.seconds}s，剩 ${s.sinak.left} 只走慢路径）` : '';
+  return { base, text: base + tgt + bk + sk };
 }
 
 /* 轮询一个补最新任务；页面刷新/切页后也能重新挂上来继续显示进度 */
@@ -455,7 +461,8 @@ function rfPoll(jobId) {
     }
     const { base, text } = rfLine(s);
     if (s.state === 'running') {
-      hint.textContent = `补最新中 ${s.current || ''}（到 ${s.current_last || '—'}）：${text}`;
+      const st = s.stage ? `[${RF_STAGE[s.stage] || s.stage}${s.stage_total ? ` ${s.stage_done || 0}/${s.stage_total}` : ''}] ` : '';
+      hint.textContent = `补最新中 ${st}${s.current || ''}（到 ${s.current_last || '—'}）：${text}`;
       setTimeout(tick, 3000); return;
     }
     rfReset();

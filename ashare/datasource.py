@@ -87,7 +87,7 @@ EM_MIN_GAP = 0.08                      # 东财请求最小间隔（秒）
 
 EM_BLOCK_UNTIL = 0.0
 EM_LOCK = threading.Lock()
-EM_BLOCK_SECONDS = 300.0     # 东财限流是 IP 级、持续数分钟，冷却短了只是白等
+EM_BLOCK_SECONDS = 120.0     # 东财限流是 IP 级；实测 300s 太久，两分钟就够恢复窗口
 EM_FAILS = {"n": 0}
 
 
@@ -124,6 +124,16 @@ def _em_trip(reason: str = ""):
         EM_BLOCK_UNTIL = time.time() + EM_BLOCK_SECONDS
         EM_FAILS["n"] += 1
     print(f"[datasource] 东财接口熔断 {EM_BLOCK_SECONDS:.0f}s：{reason}", flush=True)
+
+
+def _em_ok():
+    """东财成功一次就把连败清零。
+
+    旧版只在 _em_trip 里 ++、成功后从不清零，于是「偶发失败」会一路累加，
+    跑几千只票时几乎必然撞到熔断 —— 这也是「补全部最新跑一半就集体失败」的来源之一。
+    """
+    with EM_LOCK:
+        EM_FAILS["n"] = 0
 
 
 def em_status() -> dict:
@@ -332,8 +342,8 @@ class Breaker:
                     "last_reason": self.last_reason}
 
 
-BR_TX = Breaker("腾讯", threshold=2, cooldown=300.0)
-BR_THS = Breaker("同花顺", threshold=3, cooldown=120.0)
+BR_TX = Breaker("腾讯", threshold=5, cooldown=90.0)
+BR_THS = Breaker("同花顺", threshold=4, cooldown=200.0)
 BR_SINA = Breaker("新浪", threshold=4, cooldown=90.0)
 
 
@@ -569,7 +579,9 @@ def _fetch_kline_raw(code: str, beg: str, end: str, adjust: str, kind: str) -> p
 
     if em_available():
         try:
-            return _fetch_em(code, beg, end, adjust, kind)
+            df = _fetch_em(code, beg, end, adjust, kind)
+            _em_ok()
+            return df
         except Exception as e:  # noqa: BLE001
             _note("em", e)
             if is_source_error(e):
@@ -577,14 +589,18 @@ def _fetch_kline_raw(code: str, beg: str, end: str, adjust: str, kind: str) -> p
 
     if BR_TX.available():
         try:
-            return _fetch_tx(code, beg, end, adjust, kind)
+            df = _fetch_tx(code, beg, end, adjust, kind)
+            BR_TX.ok()
+            return df
         except Exception as e:  # noqa: BLE001
             _note("tx", e)
             BR_TX.trip(f"{code} {type(e).__name__}", src=is_source_error(e))
 
     if kind == "stock" and BR_THS.available():
         try:
-            return _fetch_ths(code, beg, end, adjust, kind)
+            df = _fetch_ths(code, beg, end, adjust, kind)
+            BR_THS.ok()
+            return df
         except Exception as e:  # noqa: BLE001
             _note("ths", e)
 
@@ -606,7 +622,9 @@ def _fetch_kline_raw(code: str, beg: str, end: str, adjust: str, kind: str) -> p
     # 全部冷却/失败后，若东财已过熔断则再试一次
     if em_available():
         try:
-            return _fetch_em(code, beg, end, adjust, kind)
+            df = _fetch_em(code, beg, end, adjust, kind)
+            _em_ok()
+            return df
         except Exception as e:  # noqa: BLE001
             errs.append(f"em2:{str(e)[:60]}")
 

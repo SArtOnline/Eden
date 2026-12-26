@@ -7,6 +7,7 @@ from collections import Counter
 import itertools
 import json
 import os
+import queue
 import random
 import re
 import threading
@@ -40,6 +41,7 @@ from ashare import scalein as si
 from ashare import seasonal as sea
 from ashare import sector as sec
 from ashare import strategies as st
+from ashare import tailsync as tsy
 from ashare import streaks as stk
 from ashare import swingprofit as sp
 from ashare import volatility as vol
@@ -697,147 +699,299 @@ def _start_refresh_all_job(adjust: str, kind: str, limit: int = 0) -> dict:
         nodata_known = _rf_nodata_load()      # 7 天内已确认源里没这票的，别再白问
         job["total"] = len(todo)
 
-        gap = 0.6            # 每只之间的间隔，失败会拉大、成功慢慢收回
-        fail_streak = 0
-        cooldown_round = 0
-        last_ok_at = time.time()     # 最近一次真正补到/拿到有效响应的时间
         remain: list[str] = []   # 本次没补到的票（源不可用），留给下次续跑
         new_nodata: list[str] = []
         stopped_mid = False
+        cooldown_round = 0
+        stats_lock = threading.Lock()
+        last_ok_at = [time.time()]
 
-        for idx, c in enumerate(todo):
-            if job["stopped"]:
-                stopped_mid = True
-                remain.extend([x for x in todo[idx:] if x not in remain])
-                break
-            job["current"] = c
-            path = os.path.join(ds.KLINE_DIR, f"{('idx_' if kind == 'index' else '')}{c}_{adjust}.csv")
-            last = _tail_date(path)
-            job["current_last"] = last
-            if not last:
-                # 尾部没有合法日期（空文件/半截文件）：交给 refresh_tail 去整段重拉
-                pass
-            elif target and last >= target:
-                job["skipped"] += 1
-                job["done"] += 1
-                continue
-            if c in nodata_known and (not target or not last or last >= target):
-                job["skipped"] += 1
-                job["done"] += 1
-                continue
+        def _bump(key: str, n: int = 1) -> None:
+            with stats_lock:
+                job[key] = int(job.get(key) or 0) + n
 
-            try:
-                r = ds.refresh_tail(c, adjust=adjust, kind=kind)
-            except Exception as e:  # noqa: BLE001
-                r = {"ok": False, "code": c, "msg": str(e)[:160]}
-            job["done"] += 1
-
+        def _apply(c: str, last: str, r: dict) -> None:
+            """把单只结果计进 job（多线程安全，统计口径与旧版逐只循环一致）。"""
             mode = str(r.get("mode") or "")
             if r.get("ok") is False:
                 msg = str(r.get("msg") or r.get("error") or "")
                 if mode == "no-data":
-                    # 源连得上、但这只票没有数据：记下来跳过，不算失败、更不该熔断/中止
-                    job["nodata"] = int(job.get("nodata") or 0) + 1
-                    new_nodata.append(c)
-                    if len(job["errors"]) < 40:
-                        job["errors"].append(f"{c}: {msg}")
+                    _bump("nodata")
+                    with stats_lock:
+                        new_nodata.append(c)
+                        if len(job["errors"]) < 40:
+                            job["errors"].append(f"{c}: {msg}")
                 elif "会丢历史" in msg or "漂移" in msg:
-                    job["blocked"] += 1
-                    if len(job["errors"]) < 40:
-                        job["errors"].append(f"{c}: {msg}")
+                    _bump("blocked")
+                    with stats_lock:
+                        if len(job["errors"]) < 40:
+                            job["errors"].append(f"{c}: {msg}")
                 else:
-                    # 源级失败（限流/反爬/连接断）：记进失败，也记进续跑队列
-                    job["fail"] += 1
-                    fail_streak += 1
-                    if c not in remain:
-                        remain.append(c)
-                    if len(job["errors"]) < 40:
-                        job["errors"].append(f"{c}: {msg}")
-                    gap = min(2.0, gap * 1.35)
-            else:
-                fail_streak = 0
-                gap = max(0.6, gap * 0.94)
-                last_ok_at = time.time()
-                if c in remain:
-                    remain.remove(c)          # 之前失败的票这次补上了，别留在续跑队列里
-                new_last = str(r.get("last_date") or "")
-                add = max(0, int(r.get("added") or 0))
-                upd = int(r.get("updated") or 0)
-                if new_last and last and new_last > last:
-                    job["advanced"] += 1
-                    job["added"] += add
+                    _bump("fail")
+                    with stats_lock:
+                        if c not in remain:
+                            remain.append(c)
+                        if len(job["errors"]) < 40:
+                            job["errors"].append(f"{c}: {msg}")
+                return
+            last_ok_at[0] = time.time()
+            new_last = str(r.get("last_date") or "")
+            add = max(0, int(r.get("added") or 0))
+            upd = int(r.get("updated") or 0)
+            if new_last and last and new_last > last:
+                _bump("advanced")
+                with stats_lock:
+                    job["added"] = int(job.get("added") or 0) + add
                     if len(job["samples"]) < 40:
                         job["samples"].append({"code": c, "from": last, "to": new_last,
                                                "added": add, "updated": upd,
                                                "source": r.get("source")})
-                elif add or upd:
-                    job["changed"] += 1
+            elif add or upd:
+                _bump("changed")
+                with stats_lock:
                     if len(job["tails"]) < 20:
                         job["tails"].append(f"{c}（{new_last or last}）")
-                else:
-                    job["skipped"] += 1
-                if c in nodata_known:
-                    nodata_known.pop(c, None)
+            else:
+                _bump("skipped")
+            with stats_lock:
+                nodata_known.pop(c, None)
 
-            # 每 20 只落一次盘，重启/被杀也能看到进度
-            if job["done"] % 20 == 0:
-                _rf_persist(job)
-
-            # 源连续失败：先弄清是"源整体在冷却"还是"别的毛病"，再决定等多久
-            if fail_streak >= 6:
-                st = {}
-                try:
-                    st = ds.sources_status() or {}
-                except Exception:  # noqa: BLE001
-                    st = {}
-                cooling = [k for k in ("em", "tx", "ths") if not (st.get(k) or {}).get("available", True)]
-                if len(cooling) >= 3:
-                    # 三个主力源都在冷却：这不是"这批票坏了"，是源被限流了。
-                    # 等到任意一个源恢复就接着跑（每 2 秒探一次），不算惩罚轮次。
-                    # 但也不能无限干等：连续 10 分钟一点进展都没有，就暂停并把余票记盘。
-                    if time.time() - last_ok_at > 480:
-                        job["state"] = "paused"
-                        remain.extend([x for x in todo[idx:] if x not in remain])
-                        job["note"] = ("数据源（东财/腾讯/同花顺）连续 8 分钟都不可用，已暂停（没有写坏任何缓存）。"
-                                       f"还剩 {len(remain)} 只没补，已记盘；等源恢复后再点「补全部最新」，"
-                                       "会先补这些、不会重跑已经补好的")
-                        break
-                    # 等"最快恢复的那个源"，别按最长冷却干等；上限 120s，到点再探
-                    cands = [float((st.get(k) or {}).get("cooldown") or 0) for k in cooling]
-                    wait = int(min(120, max(15, (min(cands) if cands else 60) + 3)))
-                    job["note"] = (f"东财/腾讯/同花顺都在冷却（{','.join(cooling)}），"
-                                   f"最多等 {wait}s，任一源恢复就继续（不会中止，已补到的不重跑）")
-                    _rf_persist(job)
-                    t_end = time.time() + wait
-                    while time.time() < t_end and not job["stopped"]:
-                        time.sleep(2)
-                        try:
-                            st2 = ds.sources_status() or {}
-                        except Exception:  # noqa: BLE001
-                            st2 = {}
-                        if any((st2.get(k) or {}).get("available") for k in ("em", "tx", "ths")):
-                            break
-                    fail_streak = 0
-                    continue
-                wait = min(180, 30 * (2 ** cooldown_round))
-                job["note"] = (f"连续 {fail_streak} 只补不到数据，等 {wait}s 让源缓一缓；"
-                               f"任务会继续跑，已补到的票不会重跑")
-                _rf_persist(job)
-                t_end = time.time() + wait
-                while time.time() < t_end and not job["stopped"]:
-                    time.sleep(1)
-                cooldown_round += 1
-                fail_streak = 0
-                if cooldown_round >= 4:
-                    job["state"] = "paused"
-                    remain.extend([x for x in todo[idx + 1:] if x not in remain])
-                    job["note"] = ("数据源连续被判不可用，已暂停（没有写坏任何缓存）。"
-                                   f"还剩 {len(remain)} 只没补，已记盘；稍后再点「补全部最新」会先补这些。"
-                                   "最近一次原因：" + (job["errors"][-1] if job["errors"] else "数据源不可用"))
-                    break
+        # ---------- 阶段 1：批量直填（只处理「只缺最后一根」的票） ----------
+        paths = {}
+        for c in todo:
+            paths[c] = os.path.join(
+                ds.KLINE_DIR, f"{('idx_' if kind == 'index' else '')}{c}_{adjust}.csv")
+        prev = tsy._prev_trade_date(target) if target else ""
+        job["stage"], job["stage_total"], job["stage_done"] = "scan", len(todo), 0
+        job["note"] = f"扫 {len(todo)} 只的尾部日期（每只只读 4KB）…"
+        _rf_persist(job)
+        info = tsy.scan_local(paths, workers=8) if todo else {}
+        bulk_codes: list[str] = []
+        slow_codes: list[str] = []
+        for c in todo:
+            d, _close, ncol = info.get(c, ("", 0.0, 0))
+            if target and d and d >= target:
+                job["skipped"] += 1
+                job["done"] += 1
                 continue
+            if c in nodata_known and (not target or not d or d >= target):
+                job["skipped"] += 1
+                job["done"] += 1
+                continue
+            if (kind == "stock" and adjust == "qfq" and target and prev
+                    and d == prev and ncol == 10):
+                bulk_codes.append(c)
+            else:
+                slow_codes.append(c)
+        job["stage_total"] = len(bulk_codes) + len(slow_codes)
 
-            time.sleep(gap * (0.85 + random.random() * 0.4))
+        if bulk_codes and not job["stopped"]:
+            job["stage"] = "bulk"
+            job["note"] = (f"批量直填 {len(bulk_codes)} 只"
+                           "（新浪批量 100 只/次，只补最后 1 根）…")
+            _rf_persist(job)
+
+            def _bp(n: int) -> None:
+                with stats_lock:
+                    job["stage_done"] = int(job.get("stage_done") or 0) + n
+
+            br = tsy.fill_bulk(bulk_codes, paths, target, prev, progress=_bp,
+                               stop=lambda: job["stopped"], workers=2)
+            with stats_lock:
+                job["advanced"] += br["filled"]
+                job["added"] += br["filled"]
+                job["done"] += br["filled"]
+                job["bulk"] = {"cand": len(bulk_codes), "filled": br["filled"],
+                               "seconds": br["seconds"], "batches": br["batches"]}
+                for c in bulk_codes:
+                    if len(job["samples"]) < 40 and c not in br["fallback"]:
+                        job["samples"].append({"code": c, "from": prev, "to": target,
+                                               "added": 1, "updated": 0,
+                                               "source": "sina-bulk"})
+                if br["errors"] and len(job["errors"]) < 40:
+                    job["errors"].extend(br["errors"][:3])
+            slow_codes = br["fallback"] + slow_codes
+            _rf_persist(job)
+
+        # ---------- 阶段 1.5：新浪日线补多根（东财/腾讯被限流时的主力通道） ----------
+        # 批量快照只能给最后一根；本地普遍缺 2 根（12-24、12-25）。新浪 KLineData
+        # 一次回 25 根不复权日线，0.2s/只，且在 em/tx 冷却期间照样可用。
+        # 校验：本地末根必须能在新浪序列里找到同日，且 |本地收盘/新浪同日收盘-1|<=0.15%，
+        # 说明这段没除权，后面几根才能直接追加；否则退回阶段 2 用源原生复权重抓。
+        if slow_codes and kind == "stock" and adjust == "qfq" and not job["stopped"]:
+            job["stage"] = "sinak"
+            job["stage_total"] = len(slow_codes)
+            job["stage_done"] = 0
+            job["note"] = (f"新浪日线补多根 {len(slow_codes)} 只"
+                           "（每只回最近 25 根不复权日线，校验基准后追加）…")
+            _rf_persist(job)
+            sub = {c: paths[c] for c in slow_codes if c in paths}
+            done_pair = {}
+
+            def _sp(code: str, wrote: int) -> None:
+                with stats_lock:
+                    job["stage_done"] = int(job.get("stage_done") or 0) + 1
+                    job["current"] = code
+                    if wrote:
+                        job["advanced"] += 1
+                        job["added"] += wrote
+                        job["done"] += 1
+                        done_pair[code] = wrote
+                        if len(job["samples"]) < 40:
+                            job["samples"].append({"code": code, "from": "",
+                                                   "to": job.get("target") or "",
+                                                   "added": wrote, "updated": 0,
+                                                   "source": "sina-kl"})
+                    if int(job["stage_done"]) % 40 == 0:
+                        job["rate"] = round(float(job["stage_done"]) /
+                                            max(0.5, time.time() - kt0[0]), 1)
+                        _rf_persist(job)
+
+            kt0 = [time.time()]
+            kr = tsy.fill_sina_k(sub, n=25, workers=5, progress=_sp,
+                                 stop=lambda: job["stopped"])
+            ok_codes = (set(sub) - {x["code"] for x in kr["fallback"]}
+                        - {x["code"] for x in kr["errors"]})
+            slow_codes = [c for c in slow_codes if c not in ok_codes]
+            with stats_lock:
+                job["done"] += int(kr["skipped"])
+                job["skipped"] += int(kr["skipped"])
+                job["sinak"] = {"cand": len(sub), "filled": kr["filled"],
+                                "rows": kr["rows"], "skipped": kr["skipped"],
+                                "left": len(slow_codes),
+                                "seconds": kr["seconds"]}
+                if kr["fallback"] and len(job["errors"]) < 40:
+                    job["errors"].extend(
+                        [f"{x['code']}: {x['msg']}" for x in kr["fallback"][:3]])
+            _rf_persist(job)
+
+        # ---------- 阶段 2：单只补齐（并发 + 全局节流，逐只走 refresh_tail） ----------
+        # 实测：4 路无节流能跑到 ~17 只/秒，但腾讯约 1300 只后就开始拒连、同花顺直接 403，
+        # 三个源一起进冷却，任务就卡住。所以这里用「全局令牌桶 + 自适应降速」：
+        # 不管开几个 worker，整体 QPS 由令牌桶统一控制，失败多了自动降速，稳定后再慢慢回升。
+        WORKERS = 3
+        pace = {"rate": 3.5, "next": time.time(), "lock": threading.Lock(),
+                "ok_streak": 0, "bad_streak": 0}
+        wait_evt = {"until": 0.0, "lock": threading.Lock()}
+
+        def _acquire() -> None:
+            with pace["lock"]:
+                now = time.time()
+                if pace["next"] < now:
+                    pace["next"] = now
+                pace["next"] += 1.0 / max(0.5, pace["rate"])
+                wait = pace["next"] - now
+            if wait > 0:
+                time.sleep(wait)
+
+        def _note_rate(ok: bool) -> None:
+            with pace["lock"]:
+                if ok:
+                    pace["bad_streak"] = 0
+                    pace["ok_streak"] += 1
+                    if pace["ok_streak"] >= 80 and pace["rate"] < 6.0:
+                        pace["rate"] = min(6.0, pace["rate"] + 0.3)
+                        pace["ok_streak"] = 0
+                else:
+                    pace["ok_streak"] = 0
+                    pace["bad_streak"] += 1
+                    if pace["bad_streak"] >= 3:
+                        pace["rate"] = max(1.5, pace["rate"] * 0.6)
+                        pace["bad_streak"] = 0
+
+        def _sources_alive() -> bool:
+            try:
+                stt = ds.sources_status() or {}
+            except Exception:  # noqa: BLE001
+                return True
+            # 同花顺本机已 403，不再当"救命源"，否则会假活着反复撞墙
+            return any((stt.get(k) or {}).get("available", True) for k in ("em", "tx"))
+
+        def _maybe_cool() -> None:
+            """三个源全在冷却时，所有 worker 一起等，任一源恢复就立刻继续（不各等各的）。"""
+            if _sources_alive():
+                return
+            with wait_evt["lock"]:
+                if time.time() >= wait_evt["until"]:
+                    wait_evt["until"] = time.time() + 20
+                    job["note"] = "东财/腾讯/同花顺都在冷却，全体等 20s（已补到的不重跑）"
+            while time.time() < wait_evt["until"] and not job["stopped"]:
+                time.sleep(1.0)
+                if _sources_alive():
+                    with wait_evt["lock"]:
+                        wait_evt["until"] = 0.0
+                    return
+
+        job["stage"] = "slow"
+        job["stage_total"] = len(slow_codes)
+        job["stage_done"] = 0
+        job["workers"] = WORKERS
+        if slow_codes:
+            job["note"] = f"单只补齐 {len(slow_codes)} 只（{WORKERS} 路并发，每只最多重试 3 次）…"
+        _rf_persist(job)
+
+        q: "queue.Queue[str]" = queue.Queue()
+        for c in slow_codes:
+            q.put(c)
+
+        def _worker() -> None:
+            while not job["stopped"]:
+                try:
+                    c = q.get_nowait()
+                except queue.Empty:
+                    return
+                if time.time() - last_ok_at[0] > 480 and job["done"] < job["total"]:
+                    job["state"] = "paused"
+                    job["stopped"] = True
+                    job["note"] = ("连续 8 分钟一只都没补到（数据源多半在限流），已暂停；"
+                                   f"还剩 {q.qsize()} 只没补，已记盘，稍后再点「补全部最新」会先补它们")
+                    return
+                job["current"] = c
+                path = paths[c]
+                last = _tail_date(path)
+                job["current_last"] = last
+                res = None
+                mode = ""
+                for attempt in range(2):
+                    if job["stopped"]:
+                        break
+                    _acquire()
+                    try:
+                        res = ds.refresh_tail(c, adjust=adjust, kind=kind)
+                    except Exception as e:  # noqa: BLE001
+                        res = {"ok": False, "code": c, "msg": str(e)[:160]}
+                    mode = str(res.get("mode") or "")
+                    if res.get("ok") is not False or mode in ("no-data", "full-refused", "drift"):
+                        break
+                    _note_rate(False)
+                    _maybe_cool()
+                    time.sleep(0.8 + random.random())
+                _note_rate(res is not None and res.get("ok") is not False)
+                _apply(c, last, res or {"ok": False, "msg": "未执行"})
+                with stats_lock:
+                    job["stage_done"] = int(job.get("stage_done") or 0) + 1
+                    job["done"] = int(job.get("done") or 0) + 1
+                    n_done = job["done"]
+                    job["rate"] = round(float(pace["rate"]), 1)
+                if n_done % 20 == 0:
+                    _rf_persist(job)
+                time.sleep(0.02 + random.random() * 0.05)
+
+        if slow_codes and not job["stopped"]:
+            works = [threading.Thread(target=_worker, daemon=True)
+                     for _ in range(min(WORKERS, len(slow_codes)))]
+            for t in works:
+                t.start()
+            for t in works:
+                t.join()
+        # 没轮到的票（停止/暂停）也要进续跑队列
+        while True:
+            try:
+                c2 = q.get_nowait()
+            except queue.Empty:
+                break
+            if c2 not in remain:
+                remain.append(c2)
 
         if job["state"] == "running":
             job["state"] = "stopped" if job["stopped"] else "done"
