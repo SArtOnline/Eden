@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>A股量化终端 · 分析 / 回测 / 选股</title>
-<link rel="stylesheet" href="/static/style.css?v=20261226b12">
+<link rel="stylesheet" href="/static/style.css?v=20261227b14">
 </head>
 <body>
 <header class="topbar">
@@ -269,6 +269,7 @@
           <option value="holiday_sens">节假日敏感度排行</option>
           <option value="foreign">外盘节假日（美/英/德/法）</option>
           <option value="luck">好运股（抽签同口径）</option>
+          <option value="dive">连跌后反弹（x 连跌超 n% → 后 y 天）</option>
           </select>
         </div>
         <div class="row"><label>股票池</label>
@@ -455,6 +456,27 @@
             <option value="best">最强单年</option>
             <option value="worst">最弱单年（跌最惨在前）</option>
             <option value="n">样本年数（历史最长）</option>
+          </select>
+        </div>
+        <div class="row hidden" id="scDiveXRow"><label>前 x 天连跌</label><input id="scDiveX" type="number" value="3" min="1" max="20" step="1" title="要求锚点日之前连续 x 个交易日每天都在跌（严格逐日收跌，不看幅度）。锚点日就是第 x 个下跌日"></div>
+        <div class="row hidden" id="scDiveDropRow"><label>累计跌超 n%</label><input id="scDiveDrop" type="number" value="5" min="0" max="50" step="0.5" title="前 x 天一共要跌超过 n% 才算信号（close 第 x 个下跌日之前的收盘 → 锚点日收盘）。填 0＝不筛，只要连跌就统计"></div>
+        <div class="row hidden" id="scDiveYRow"><label>后 y 天涨跌</label><input id="scDiveY" type="number" value="3" min="1" max="60" step="1" title="连跌最后一天收盘买入，之后第 y 个交易日收盘卖出（y 至少 1，当天买当天卖恒为 0）"></div>
+        <div class="row hidden" id="scDiveMinRow"><label>最少信号次数</label><input id="scDiveMin" type="number" value="20" min="1" max="1000" step="5" title="信号少于这个次数的票沉底：三四次样本算出来的中位数说明不了什么"></div>
+        <div class="row hidden" id="scDiveRangeRow"><label>统计范围</label>
+          <select id="scDiveRange">
+            <option value="all" selected>全历史（不看开始 / 结束）</option>
+            <option value="window">按上面「开始 / 结束」</option>
+          </select>
+        </div>
+        <div class="row hidden" id="scDiveSortRow"><label>排序</label>
+          <select id="scDiveSort">
+            <option value="median" selected>中位数（默认）</option>
+            <option value="avg">平均涨跌</option>
+            <option value="win">胜率</option>
+            <option value="best">最好一次</option>
+            <option value="worst">最差一次（跌最惨在前）</option>
+            <option value="n">信号次数（历史最多）</option>
+            <option value="drop">连跌累计（跌得最狠在前）</option>
           </select>
         </div>
         <div class="row" id="scMinRow"><label>最少成交</label><input id="scMinTrades" type="number" value="3" min="0" step="1"></div>
@@ -818,7 +840,7 @@
 
 <div id="toast" class="toast hidden"></div>
 <script src="/static/echarts.min.js"></script>
-<script src="/static/app.js?v=20261226b12"></script>
+<script src="/static/app.js?v=20261227b14"></script>
 </body>
 </html>
 

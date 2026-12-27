@@ -1198,7 +1198,8 @@ $('#scMode').onchange = (e) => {
   const sensMode = mode === 'holiday_sens';
   const foreignMode = mode === 'foreign';
   const luckMode = mode === 'luck';
-  const stat = swing || extreme || streak || volMode || profit || lossMode || nearMode || legsMode || holidayMode || hitMode || sensMode || foreignMode || luckMode;
+  const diveMode = mode === 'dive';
+  const stat = swing || extreme || streak || volMode || profit || lossMode || nearMode || legsMode || holidayMode || hitMode || sensMode || foreignMode || luckMode || diveMode;
   ['#scStrategyRow', '#scParams', '#scMinRow'].forEach((s) => $(s).classList.toggle('hidden', stat));
   ['#scUpRow', '#scDownRow', '#scSortRow'].forEach((s) => $(s).classList.toggle('hidden', !swing));
   ['#scExtPctRow', '#scExtSortRow'].forEach((s) => $(s).classList.toggle('hidden', !extreme));
@@ -1215,6 +1216,8 @@ $('#scMode').onchange = (e) => {
   $('#scForeignRow').classList.toggle('hidden', !foreignMode);
   ['#scLuckXRow', '#scLuckYRow', '#scLuckMdRow', '#scLuckMinRow', '#scLuckGoodRow', '#scLuckSortRow']
     .forEach((s) => $(s).classList.toggle('hidden', !luckMode));
+  ['#scDiveXRow', '#scDiveDropRow', '#scDiveYRow', '#scDiveMinRow', '#scDiveRangeRow', '#scDiveSortRow']
+    .forEach((s) => $(s).classList.toggle('hidden', !diveMode));
   $('#runScanBtn').textContent = stat ? '开始统计' : '开始扫描';
   $('#scHint').textContent = swing
     ? '统计区间内每日涨跌幅：分别数出「单日涨幅 ≥ x%」和「单日跌幅 ≥ y%」的天数，按次数排名。'
@@ -1238,6 +1241,8 @@ $('#scMode').onchange = (e) => {
                   ? `数「节假日到底动了没有」：把每只票在每个节上的跨节涨跌拿出来，分别数 ≥ +x% 和 ≤ −y% 的次数与频率。同一套 analyze，和节假日涨跌表的数字一一对得上；样本越少的票次数越虚，所以频率和参与节数同屏给。`
                   : sensMode
                   ? `换个问题：它有多容易被节假日拉动。主指标「敏感度」= 平均 |跨节涨跌|%（不分方向），另给「首日敏感度」= 平均 |节后首日跳空|%；再配胜率（跨节>0 的比例）、±x%/y% 命中率、总市值。敏感度高但胜率 50% ≈ 抛硬币，只是硬币抛得高；命中率高但敏感度低 ≈ 动是动了，赚不回手续费。`
+                  : diveMode
+                  ? `扫遍本地缓存里的全部标的（约 5000 只，不联网、不受上面「股票池 / 数量 N」影响）：任何一天只要它前面连续 x 个交易日在跌，就把那天收盘当买点、之后第 y 个交易日收盘当卖点，统计这一堆信号赚了多少。样本量按「次」算、不是按「年」，所以看中位数和胜率才有意义；顶部「全池基准」是把所有票的信号混在一起的中位数 —— 单只票要跑赢它，才说明这个连跌反弹节奏真的是它自己的。`
                   : luckMode
                   ? `把「抽签」跑遍本地缓存里的全部标的（约 5000 只，不联网、不受上面「股票池 / 数量 N」影响）：每年取最接近今天（或你填的月日）的交易日做锚点，锚点前 x 天买入、后 y 天卖出，只算卖出日已在历史上的年份（当年单列）。按中位数排，不按均值 —— 均值会被一年暴涨拉飞。`
                   : foreignMode
@@ -1265,6 +1270,8 @@ $('#scMode').onchange = (e) => {
                   ? '节假日 ±x% 命中排行 <span class="muted">（点表头排序，点行载入行情）</span>'
                   : sensMode
                   ? '节假日敏感度排行 <span class="muted">（点表头排序，点行载入行情；敏感度 = 平均 |跨节|%）</span>'
+                  : diveMode
+                  ? '连跌后反弹排行（x 连跌超 n% → 后 y 天） <span class="muted">（点表头排序，点行载入行情；中位数排序，最好/最差单次独立成列）</span>'
                   : luckMode
                   ? '好运股排行（抽签同口径） <span class="muted">（点表头排序，点行载入行情；中位数排序，最强/最弱单年独立成列）</span>'
                   : foreignMode
@@ -1301,6 +1308,7 @@ async function runScan() {
   if (mode === 'holiday_sens') return runSens();
   if (mode === 'foreign') return runForeign();
   if (mode === 'luck') return runLuck();
+  if (mode === 'dive') return runDive();
   const btn = $('#runScanBtn');
   btn.disabled = true; btn.textContent = '扫描中…';
   $('#scProgressWrap').classList.remove('hidden');
@@ -5175,3 +5183,135 @@ function renderLuck(s) {
   $('#scActionBar').style.display = 'none';
 }
 
+
+/* ---------------- 连跌后反弹（前 x 天连跌 → 后 y 天，跑遍整池） ---------------- */
+let lastDiveJob = null;
+
+async function runDive() {
+  const btn = $('#runScanBtn');
+  const x = Math.max(1, Math.min(20, Math.round(+$('#scDiveX').value || 3)));
+  const y = Math.max(1, Math.min(60, Math.round(+$('#scDiveY').value || 3)));
+  const minDrop = Math.max(0, Math.min(50, +$('#scDiveDrop').value || 0));
+  const minHits = Math.max(1, Math.min(1000, Math.round(+$('#scDiveMin').value || 20)));
+  const useWin = $('#scDiveRange').value === 'window';
+  btn.disabled = true; btn.textContent = '统计中…';
+  $('#scProgressWrap').classList.remove('hidden');
+  $('#scBar').style.width = '0%';
+  $('#scProgressText').textContent = '正在获取股票池…';
+  $('#scSummary').innerHTML = ''; $('#scFailed').innerHTML = ''; $('#scExtra').innerHTML = '';
+  $('#scActionBar').style.display = 'none';
+  try {
+    const d = await api('/api/dive', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        source: $('#scSource').value,
+        n: +$('#scN').value, board: $('#scBoard').value,
+        codes: $('#scCodes').value,
+        x, y, min_hits: minHits,
+        min_drop: minDrop,
+        sort: $('#scDiveSort').value,
+        start: useWin ? $('#scStart').value : '',
+        end: useWin ? $('#scEnd').value : '',
+        adjust,
+      }),
+    });
+    if (d.error) { toast(d.error); btn.disabled = false; btn.textContent = '开始统计'; return; }
+    lastDiveJob = d.job_id;
+    pollDive(d.job_id, d.total);
+  } catch (e) {
+    toast('统计失败：' + e.message);
+    btn.disabled = false; btn.textContent = '开始统计';
+  }
+}
+
+function pollDive(jobId, total) {
+  clearInterval(scanTimer);
+  scanTimer = setInterval(async () => {
+    try {
+      const s = await api('/api/dive/status?id=' + jobId);
+      const p = total ? Math.round((s.done / s.total) * 100) : 0;
+      $('#scBar').style.width = p + '%';
+      $('#scProgressText').textContent = `已处理 ${s.done}/${s.total}（${p}%）` + (s.status === 'done' ? ' · 完成' : ' · 读本地缓存，不联网');
+      if (s.status === 'done') {
+        clearInterval(scanTimer);
+        $('#runScanBtn').disabled = false;
+        $('#runScanBtn').textContent = '开始统计';
+        renderDive(s);
+        toast(`统计完成：有效 ${s.ok_count}/${s.total} 只，共 ${s.sig_total} 次信号`);
+      }
+    } catch (e) { console.warn(e); }
+  }, 1200);
+}
+
+function renderDive(s) {
+  const rows = s.results || [];
+  const base = s.base_median;
+  const hasBase = base !== null && base !== undefined;
+  const strong = rows.filter((r) => (r.n || 0) >= s.min_hits && hasBase && (r.median_hold || 0) > base).length;
+  const dropTxt = s.min_drop > 0 ? `且累计跌超 ${s.min_drop}%` : '（不限幅度）';
+  const plan = `前 ${s.x} 天连跌${dropTxt} → 后 ${s.y} 天`;
+  $('#scSummary').innerHTML = `
+    <div class="metric"><div class="k">有效标的</div><div class="v">${s.ok_count}/${s.total}</div></div>
+    <div class="metric"><div class="k">信号总数（次）</div><div class="v">${s.sig_total}</div></div>
+    <div class="metric"><div class="k">被 ${s.min_drop > 0 ? 'n% 阈值' : '停牌/缺口'}筛掉</div><div class="v muted">${s.drop_skip_total || 0} 条</div></div>
+    <div class="metric"><div class="k">全池基准中位数</div><div class="v ${cls(base)}">${hasBase ? fmt(base) + '%' : '—'}</div></div>
+    <div class="metric"><div class="k">全池基准胜率</div><div class="v">${s.base_win === null || s.base_win === undefined ? '—' : fmt(s.base_win, 1) + '%'}</div></div>
+    <div class="metric"><div class="k">跑赢基准（样本≥${s.min_hits}次）</div><div class="v up">${strong} 只</div></div>
+    <div class="metric big"><div class="k">信号 / 持有</div><div class="v" style="font-size:13px">${plan}</div></div>`;
+
+  $('#scFailed').innerHTML = (s.failed || []).length
+    ? `没算出来的 ${s.failed_count} 只（多为本地没缓存或历史太短）：` + s.failed.slice(0, 10).map((f) => `${f.code}${f.name ? ' ' + f.name : ''}（${f.error}）`).join('；')
+    : '';
+
+  $('#scExtra').innerHTML = `
+    <div style="margin-bottom:4px"><b>信号怎么算</b>：锚点日 D 之前连续 ${s.x} 个交易日每天收盘都比前一天低（严格逐日收跌）
+      ${s.min_drop > 0 ? `，<b>且这 ${s.x} 天累计跌幅超过 ${s.min_drop}%</b>（从 D 之前第 ${s.x} 根收盘算到 D 收盘）` : '（不设累计跌幅门槛，只要连跌就算）'}
+      → D 收盘买入 → D 之后第 ${s.y} 个交易日收盘卖出。
+      只统计卖出日已经在数据里的信号；窗口内有相邻 K 线间隔超 12 天（停牌 / 缺口）的整条作废，作废条数记在「信号次数」的悬停提示里。</div>
+    <div style="margin-bottom:4px"><b>为什么要设累计跌幅门槛</b>：只数「连跌几天」会把阴跌和暴跌混在一起——连跌 3 天共跌 1% 和共跌 12% 是两回事。
+      设了 n% 之后，统计的就变成「跌得够狠之后，接下来 ${s.y} 天一般怎么走」。n 调大＝只留暴跌后的反弹，样本会明显变少。</div>
+    <div style="margin-bottom:4px"><b>为什么给「全池基准」</b>：把全池所有信号混在一起算一个中位数（当前 ${hasBase ? fmt(base) + '%' : '—'}）。
+      A 股短期反转本来就弱，多数票的连跌反弹中位数都在 0 附近；单只票中位数明显高于它，才可能是这只票自己的反弹节奏，而不是这轮行情普涨。</div>
+    <div><b>这不是买卖信号</b>：它说的是「历史上这种连跌之后，接下来 ${s.y} 天一般怎么走」，历史频率不是预测。信号次数少、胜率刚过 50% 的票，扣掉手续费和滑点就没了。</div>`;
+
+  const cols = [
+    ['code', '代码'], ['name', '名称'], ['n', '信号次数'],
+    ['median_hold', '中位数%'], ['avg_hold', '平均%'], ['win_rate', '胜率%'],
+    ['best_hold', '最好%'], ['worst_hold', '最差%'],
+    ['avg_drop', '连跌累计%'], ['med_drop', '连跌中位%'],
+    ['last_date', '最近信号'], ['last_hold', '最近信号后%'],
+    ['sig_span', '信号区间'],
+  ];
+  rows.forEach((r) => { r.sig_span = r.sig_from && r.sig_to ? `${r.sig_from} ~ ${r.sig_to}` : '—'; });
+  const tip = (r, k) => {
+    const m = {
+      n: [r.gap_skip ? `另有 ${r.gap_skip} 条因停牌 / 缺口作废` : '',
+          r.drop_skip ? `另有 ${r.drop_skip} 条连跌但没跌够 ${s.min_drop}% 被筛掉` : ''].filter(Boolean).join('；'),
+      median_hold: `${r.n} 次信号里中间那次是 ${fmt(r.median_hold)}%`,
+      best_hold: r.best_date ? `最好一次：${r.best_date} 起 ${s.y} 天 ${fmt(r.best_hold)}%` : '',
+      worst_hold: r.worst_date ? `最差一次：${r.worst_date} 起 ${s.y} 天 ${fmt(r.worst_hold)}%` : '',
+      avg_drop: `连跌 ${s.x} 天的平均累计跌幅（中位 ${fmt(r.med_drop)}%）：跌得越狠反弹空间通常越大，但也可能是真的在崩`,
+      med_drop: `连跌 ${s.x} 天累计跌幅的中位数：这个数一定超过 ${s.min_drop}% 才会进榜`,
+      last_hold: `最近一次信号在 ${r.last_date}，之后 ${s.y} 天已经走完`,
+    };
+    const t = m[k];
+    return t ? ` title="${String(t).replace(/"/g, '')}"` : '';
+  };
+  $('#scTable thead').innerHTML = '<tr>' + cols.map(([k, t]) =>
+    `<th data-key="${k}">${t}</th>`).join('') + '</tr>';
+  $('#scTable tbody').innerHTML = rows.map((r) => `<tr data-code="${r.code}" data-name="${r.name}" data-stage="${r.stage || ''}">` +
+    cols.map(([k]) => {
+      if (k === 'code') return `<td class="code-cell">${r.code}</td>`;
+      if (k === 'name') return `<td>${nameWithInd(r)}</td>`;
+      if (k === 'n') return `<td${tip(r, k)}>${r.n}</td>`;
+      if (k === 'last_date') return `<td class="muted">${r.last_date || '—'}</td>`;
+      if (k === 'sig_span') return `<td class="muted" style="font-size:12px">${r.sig_span}</td>`;
+      if (['median_hold', 'avg_hold', 'win_rate', 'best_hold', 'worst_hold', 'avg_drop', 'med_drop', 'last_hold'].includes(k)) {
+        return `<td class="${cls(r[k])}"${tip(r, k)}>${r[k] === null || r[k] === undefined ? '—' : fmt(r[k])}</td>`;
+      }
+      return `<td>${fmt(r[k])}</td>`;
+    }).join('') + '</tr>').join('');
+  $$('#scTable tbody tr').forEach((tr) => tr.onclick = () => selectCode(tr.dataset.code, tr.dataset.name));
+  makeSortable('#scTable', rows, cols, (r) => selectCode(r.code, r.name));
+  $('#scActionBar').style.display = 'none';
+}
