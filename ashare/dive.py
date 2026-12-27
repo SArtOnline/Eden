@@ -9,6 +9,14 @@
 3. 买入 = D 收盘；卖出 = D 之后第 y 个交易日收盘。
    收益 = close[D+y] / close[D] - 1。y 必须 ≥ 1（y=0 是当天买当天卖，恒等于 0）。
 4. 只统计卖出日已经在数据里的信号，不会拿「还没走完的窗口」充数。
+5. **不重叠（no_overlap，默认开）**：一条信号占用的天数 = [D-x, D+y]，即
+   「连跌的 x 天 + 持有的 y 天」。这个区间内的任何一天都不再参与后续信号，
+   下一条信号的连跌窗口必须从上一条的卖出日之后才开始（D' - x > D + y）。
+   不开不重叠时，同一段下跌会连续产生多个锚点（D、D+1 都可能满足 x 连跌），
+   样本高度自相关 —— 数据里只有 10 次真实下跌，却能数出 30 条「信号」，
+   胜率、中位数都被同一波行情重复加权。这也是「不能只看到反弹」的关键：
+   重叠样本会把「一波跌完继续跌」摊薄成很多条看似反弹的样本。
+   被跳过的候选数记在 `overlap_skip`。
 
 为什么和「好运股」不同
 --------------------
@@ -57,7 +65,8 @@ def read_close(path: str):
 
 
 def analyze(df, x: int, y: int, start: str | None = None, end: str | None = None,
-            gap_days: int = 12, min_drop: float = 0.0) -> dict:
+            gap_days: int = 12, min_drop: float = 0.0,
+            no_overlap: bool = False) -> dict:
     """一只票跑一遍「x 连跌 + 累计跌超 min_drop% → 后 y 天」，返回精简统计。"""
     if df is None or df.empty:
         return {"ok": False, "msg": "本地缓存读不出来"}
@@ -116,17 +125,42 @@ def analyze(df, x: int, y: int, start: str | None = None, end: str | None = None
             return {"ok": False, "gap_skip": gap_skip, "drop_skip": drop_skip,
                     "msg": f"没有「{x} 连跌且累计跌超 {min_drop:g}%」的信号"}
 
+    # 不重叠采样：一条信号占用 [D-x, D+y]，其间任何一天不再参与后续信号。
+    # 只对「真正会被统计」的候选去重叠 —— 被 n% 门槛或区间筛掉的候选本来就不占天数。
+    overlap_skip = 0
+    if no_overlap and sig.size > 1:
+        keep_k: list[int] = []
+        last_end = -(10 ** 9)
+        for k in range(sig.size):
+            if int(sig[k]) - x > last_end:
+                keep_k.append(k)
+                last_end = int(sig[k]) + y
+        overlap_skip = int(sig.size - len(keep_k))
+        if keep_k:
+            kk = np.asarray(keep_k, dtype=np.int64)
+            sig, buy, drop = sig[kk], buy[kk], drop[kk]
+        if sig.size == 0:
+            return {"ok": False, "gap_skip": gap_skip, "drop_skip": drop_skip,
+                    "overlap_skip": overlap_skip, "no_overlap": no_overlap,
+                    "msg": "不重叠后一个信号都不剩"}
+
     sell = c[sig + y]
     hold = (sell / buy - 1.0) * 100.0
 
     best_k = int(hold.argmax())
     worst_k = int(hold.argmin())
+    down_n = int((hold < 0).sum())
+    deep_down_n = int((hold <= -3.0).sum())
+    flat_n = int((np.abs(hold) < 1.0).sum())
     return {
         "ok": True,
         "n": int(sig.size),
         "median_hold": round(float(np.median(hold)), 2),
         "avg_hold": round(float(hold.mean()), 2),
         "win_rate": round(float((hold > 0).mean() * 100.0), 2),
+        "down_n": down_n, "deep_down_n": deep_down_n, "flat_n": flat_n,
+        "down_rate": round(down_n / sig.size * 100.0, 2),
+        "deep_down_rate": round(deep_down_n / sig.size * 100.0, 2),
         "best_hold": round(float(hold.max()), 2), "best_date": str(d[sig[best_k]]),
         "worst_hold": round(float(hold.min()), 2), "worst_date": str(d[sig[worst_k]]),
         "avg_drop": round(float(drop.mean()), 2),
@@ -136,6 +170,8 @@ def analyze(df, x: int, y: int, start: str | None = None, end: str | None = None
         "last_hold": round(float(hold[-1]), 2),
         "gap_skip": gap_skip,
         "drop_skip": drop_skip,
+        "overlap_skip": overlap_skip,
+        "no_overlap": bool(no_overlap),
         "min_drop": min_drop,
         "x": x, "y": y,
         # 明细里只留每次收益，供全池汇总算基准中位数用（不在响应里返回）

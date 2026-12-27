@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>A股量化终端 · 分析 / 回测 / 选股</title>
-<link rel="stylesheet" href="/static/style.css?v=20261227b14">
+<link rel="stylesheet" href="/static/style.css?v=20261227b16">
 </head>
 <body>
 <header class="topbar">
@@ -462,6 +462,7 @@
         <div class="row hidden" id="scDiveDropRow"><label>累计跌超 n%</label><input id="scDiveDrop" type="number" value="5" min="0" max="50" step="0.5" title="前 x 天一共要跌超过 n% 才算信号（close 第 x 个下跌日之前的收盘 → 锚点日收盘）。填 0＝不筛，只要连跌就统计"></div>
         <div class="row hidden" id="scDiveYRow"><label>后 y 天涨跌</label><input id="scDiveY" type="number" value="3" min="1" max="60" step="1" title="连跌最后一天收盘买入，之后第 y 个交易日收盘卖出（y 至少 1，当天买当天卖恒为 0）"></div>
         <div class="row hidden" id="scDiveMinRow"><label>最少信号次数</label><input id="scDiveMin" type="number" value="20" min="1" max="1000" step="5" title="信号少于这个次数的票沉底：三四次样本算出来的中位数说明不了什么"></div>
+<div class="chkline hidden" id="scDiveOverlapRow"><label style="white-space:normal;line-height:1.5;align-items:flex-start"><input type="checkbox" id="scDiveNoOverlap" checked style="margin-top:2px">不重叠（推荐）：一条信号占用的 x+y 天不再参与后续统计</label></div>
         <div class="row hidden" id="scDiveRangeRow"><label>统计范围</label>
           <select id="scDiveRange">
             <option value="all" selected>全历史（不看开始 / 结束）</option>
@@ -840,7 +841,7 @@
 
 <div id="toast" class="toast hidden"></div>
 <script src="/static/echarts.min.js"></script>
-<script src="/static/app.js?v=20261227b14"></script>
+<script src="/static/app.js?v=20261227b16"></script>
 </body>
 </html>
 

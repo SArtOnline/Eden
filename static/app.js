@@ -1216,7 +1216,7 @@ $('#scMode').onchange = (e) => {
   $('#scForeignRow').classList.toggle('hidden', !foreignMode);
   ['#scLuckXRow', '#scLuckYRow', '#scLuckMdRow', '#scLuckMinRow', '#scLuckGoodRow', '#scLuckSortRow']
     .forEach((s) => $(s).classList.toggle('hidden', !luckMode));
-  ['#scDiveXRow', '#scDiveDropRow', '#scDiveYRow', '#scDiveMinRow', '#scDiveRangeRow', '#scDiveSortRow']
+  ['#scDiveXRow', '#scDiveDropRow', '#scDiveYRow', '#scDiveMinRow', '#scDiveOverlapRow', '#scDiveRangeRow', '#scDiveSortRow']
     .forEach((s) => $(s).classList.toggle('hidden', !diveMode));
   $('#runScanBtn').textContent = stat ? '开始统计' : '开始扫描';
   $('#scHint').textContent = swing
@@ -5194,6 +5194,7 @@ async function runDive() {
   const minDrop = Math.max(0, Math.min(50, +$('#scDiveDrop').value || 0));
   const minHits = Math.max(1, Math.min(1000, Math.round(+$('#scDiveMin').value || 20)));
   const useWin = $('#scDiveRange').value === 'window';
+  const noOverlap = !!$('#scDiveNoOverlap').checked;
   btn.disabled = true; btn.textContent = '统计中…';
   $('#scProgressWrap').classList.remove('hidden');
   $('#scBar').style.width = '0%';
@@ -5209,6 +5210,7 @@ async function runDive() {
         codes: $('#scCodes').value,
         x, y, min_hits: minHits,
         min_drop: minDrop,
+        no_overlap: noOverlap,
         sort: $('#scDiveSort').value,
         start: useWin ? $('#scStart').value : '',
         end: useWin ? $('#scEnd').value : '',
@@ -5250,12 +5252,15 @@ function renderDive(s) {
   const strong = rows.filter((r) => (r.n || 0) >= s.min_hits && hasBase && (r.median_hold || 0) > base).length;
   const dropTxt = s.min_drop > 0 ? `且累计跌超 ${s.min_drop}%` : '（不限幅度）';
   const plan = `前 ${s.x} 天连跌${dropTxt} → 后 ${s.y} 天`;
+  const downBase = s.base_down_rate;
   $('#scSummary').innerHTML = `
     <div class="metric"><div class="k">有效标的</div><div class="v">${s.ok_count}/${s.total}</div></div>
     <div class="metric"><div class="k">信号总数（次）</div><div class="v">${s.sig_total}</div></div>
-    <div class="metric"><div class="k">被 ${s.min_drop > 0 ? 'n% 阈值' : '停牌/缺口'}筛掉</div><div class="v muted">${s.drop_skip_total || 0} 条</div></div>
+    <div class="metric"><div class="k">${s.min_drop > 0 ? '没跌够 n% 被筛' : '停牌/缺口作废'}</div><div class="v muted">${s.drop_skip_total || 0} 条</div></div>
+    ${s.no_overlap ? `<div class="metric"><div class="k">不重叠跳过</div><div class="v muted">${s.overlap_skip_total || 0} 条</div></div>` : ''}
     <div class="metric"><div class="k">全池基准中位数</div><div class="v ${cls(base)}">${hasBase ? fmt(base) + '%' : '—'}</div></div>
     <div class="metric"><div class="k">全池基准胜率</div><div class="v">${s.base_win === null || s.base_win === undefined ? '—' : fmt(s.base_win, 1) + '%'}</div></div>
+    <div class="metric"><div class="k">全池仍跌（没反弹）</div><div class="v down">${downBase === null || downBase === undefined ? '—' : fmt(downBase, 1) + '%'}</div></div>
     <div class="metric"><div class="k">跑赢基准（样本≥${s.min_hits}次）</div><div class="v up">${strong} 只</div></div>
     <div class="metric big"><div class="k">信号 / 持有</div><div class="v" style="font-size:13px">${plan}</div></div>`;
 
@@ -5270,6 +5275,10 @@ function renderDive(s) {
       只统计卖出日已经在数据里的信号；窗口内有相邻 K 线间隔超 12 天（停牌 / 缺口）的整条作废，作废条数记在「信号次数」的悬停提示里。</div>
     <div style="margin-bottom:4px"><b>为什么要设累计跌幅门槛</b>：只数「连跌几天」会把阴跌和暴跌混在一起——连跌 3 天共跌 1% 和共跌 12% 是两回事。
       设了 n% 之后，统计的就变成「跌得够狠之后，接下来 ${s.y} 天一般怎么走」。n 调大＝只留暴跌后的反弹，样本会明显变少。</div>
+    ${s.no_overlap ? `<div style="margin-bottom:4px"><b>不重叠（已开）</b>：一条信号占用的天数＝连跌的 ${s.x} 天 + 持有的 ${s.y} 天，这 ${s.x + s.y} 天里不再产生新信号，下一条必须从上一条卖出日之后重新连跌。
+      不开的话，同一段下跌会连着冒出好几个锚点（D、D+1 都可能满足「${s.x} 连跌」），样本高度重叠——一波行情被重复加权，胜率就被摊成「总有反弹」。本轮共跳过 <b>${s.overlap_skip_total || 0}</b> 条重叠候选。</div>` : `<div style="margin-bottom:4px"><b>当前是重叠口径</b>：同一次下跌可能被数成多条信号，样本自相关，胜率/中位数会被夸大。想看客观分布请勾上「不重叠」。</div>`}
+    <div style="margin-bottom:4px"><b>「仍跌%」这一列就是「没反弹」的部分</b>：后 ${s.y} 天收盘仍低于买点的次数占比。「深跌≤-3%」是其中跌超 3% 的。
+      胜率 + 仍跌 + 横盘（±1% 内）＝ 100%。只看胜率会让人以为跌完总会弹，把这两列一起看才知道真实代价。</div>
     <div style="margin-bottom:4px"><b>为什么给「全池基准」</b>：把全池所有信号混在一起算一个中位数（当前 ${hasBase ? fmt(base) + '%' : '—'}）。
       A 股短期反转本来就弱，多数票的连跌反弹中位数都在 0 附近；单只票中位数明显高于它，才可能是这只票自己的反弹节奏，而不是这轮行情普涨。</div>
     <div><b>这不是买卖信号</b>：它说的是「历史上这种连跌之后，接下来 ${s.y} 天一般怎么走」，历史频率不是预测。信号次数少、胜率刚过 50% 的票，扣掉手续费和滑点就没了。</div>`;
@@ -5277,6 +5286,7 @@ function renderDive(s) {
   const cols = [
     ['code', '代码'], ['name', '名称'], ['n', '信号次数'],
     ['median_hold', '中位数%'], ['avg_hold', '平均%'], ['win_rate', '胜率%'],
+    ['down_rate', '仍跌%'], ['deep_down_rate', '深跌≤-3%'],
     ['best_hold', '最好%'], ['worst_hold', '最差%'],
     ['avg_drop', '连跌累计%'], ['med_drop', '连跌中位%'],
     ['last_date', '最近信号'], ['last_hold', '最近信号后%'],
@@ -5286,7 +5296,10 @@ function renderDive(s) {
   const tip = (r, k) => {
     const m = {
       n: [r.gap_skip ? `另有 ${r.gap_skip} 条因停牌 / 缺口作废` : '',
-          r.drop_skip ? `另有 ${r.drop_skip} 条连跌但没跌够 ${s.min_drop}% 被筛掉` : ''].filter(Boolean).join('；'),
+          r.drop_skip ? `另有 ${r.drop_skip} 条连跌但没跌够 ${s.min_drop}% 被筛掉` : '',
+          r.overlap_skip ? `另有 ${r.overlap_skip} 条因与已统计信号重叠被跳过` : ''].filter(Boolean).join('；'),
+      down_rate: `${r.n} 次里 ${r.down_n} 次后 ${s.y} 天收盘仍低于买点（没反弹）`,
+      deep_down_rate: `其中 ${r.deep_down_n} 次后 ${s.y} 天跌超 3%；另有 ${r.flat_n || 0} 次在 ±1% 内横着`,
       median_hold: `${r.n} 次信号里中间那次是 ${fmt(r.median_hold)}%`,
       best_hold: r.best_date ? `最好一次：${r.best_date} 起 ${s.y} 天 ${fmt(r.best_hold)}%` : '',
       worst_hold: r.worst_date ? `最差一次：${r.worst_date} 起 ${s.y} 天 ${fmt(r.worst_hold)}%` : '',
@@ -5306,6 +5319,9 @@ function renderDive(s) {
       if (k === 'n') return `<td${tip(r, k)}>${r.n}</td>`;
       if (k === 'last_date') return `<td class="muted">${r.last_date || '—'}</td>`;
       if (k === 'sig_span') return `<td class="muted" style="font-size:12px">${r.sig_span}</td>`;
+      if (k === 'down_rate' || k === 'deep_down_rate') {
+        return `<td class="${cls(-(r[k] || 0))}"${tip(r, k)}>${r[k] === null || r[k] === undefined ? '—' : fmt(r[k])}</td>`;
+      }
       if (['median_hold', 'avg_hold', 'win_rate', 'best_hold', 'worst_hold', 'avg_drop', 'med_drop', 'last_hold'].includes(k)) {
         return `<td class="${cls(r[k])}"${tip(r, k)}>${r[k] === null || r[k] === undefined ? '—' : fmt(r[k])}</td>`;
       }

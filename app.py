@@ -2815,7 +2815,8 @@ def api_luck_status():
 
 # ------------------------------------------------------------------ 连跌后反弹（x 连跌 → 后 y 天）
 def _dive_worker(job_id: str, items: list[dict], x: int, y: int, min_hits: int,
-                 start: str, end: str, adjust: str, min_drop: float = 0.0) -> None:
+                 start: str, end: str, adjust: str, min_drop: float = 0.0,
+                 no_overlap: bool = True) -> None:
     """全池逐只找「连续 x 天下跌且累计跌超 min_drop%」，统计紧接 y 天的涨跌幅。
 
     只读本地缓存 date/close 两列，不联网；本地没缓存的票记失败、不去补。
@@ -2841,7 +2842,8 @@ def _dive_worker(job_id: str, items: list[dict], x: int, y: int, min_hits: int,
             df = dv.read_close(path)
             if df is None:
                 return {"code": code, "name": name, "ok": False, "msg": "本地缓存读不出来"}
-            r = dv.analyze(df, x, y, start or None, end or None, min_drop=min_drop)
+            r = dv.analyze(df, x, y, start or None, end or None, min_drop=min_drop,
+                           no_overlap=no_overlap)
             r.update({"code": code, "name": name})
             return r
         except Exception as e:  # noqa: BLE001
@@ -2864,13 +2866,17 @@ def _dive_worker(job_id: str, items: list[dict], x: int, y: int, min_hits: int,
     job["ok_count"] = len(ok)
     job["sig_total"] = sum(r.get("n", 0) for r in ok)
     job["drop_skip_total"] = sum(r.get("drop_skip", 0) or 0 for r in ok)
+    job["overlap_skip_total"] = sum(r.get("overlap_skip", 0) or 0 for r in ok)
     if all_holds:
         arr = np.asarray(all_holds, dtype="float64")
         job["base_median"] = round(float(np.median(arr)), 2)
         job["base_avg"] = round(float(arr.mean()), 2)
         job["base_win"] = round(float((arr > 0).mean() * 100.0), 2)
+        job["base_down_rate"] = round(float((arr < 0).mean() * 100.0), 2)
+        job["base_deep_down_rate"] = round(float((arr <= -3.0).mean() * 100.0), 2)
     else:
         job["base_median"] = job["base_avg"] = job["base_win"] = None
+        job["base_down_rate"] = job["base_deep_down_rate"] = None
     job["status"] = "done"
     job["finished"] = now_str()
 
@@ -2900,6 +2906,8 @@ def api_dive():
         min_hits = 20
     start = str(p.get("start") or "").strip()
     end = str(p.get("end") or "").strip()
+    # 不重叠默认开：同一段下跌只算一次，避免重叠样本把胜率摊成「总在反弹」
+    no_overlap = bool(p.get("no_overlap", True))
 
     try:
         src = str(p.get("source") or "")
@@ -2913,18 +2921,22 @@ def api_dive():
         DIVE_JOBS[job_id] = {
             "id": job_id, "status": "running", "done": 0, "total": len(items),
             "started": now_str(), "results": [], "failed": [],
-            "ok_count": 0, "sig_total": 0, "drop_skip_total": 0,
+            "ok_count": 0, "sig_total": 0, "drop_skip_total": 0, "overlap_skip_total": 0,
             "base_median": None, "base_avg": None, "base_win": None,
+            "base_down_rate": None, "base_deep_down_rate": None,
             "x": x, "y": y, "min_drop": min_drop, "min_hits": min_hits,
+            "no_overlap": no_overlap,
             "start_date": start, "end_date": end,
             "sort": str(p.get("sort") or "median"),
             "adjust": p.get("adjust", "qfq"),
         }
         t = threading.Thread(target=_dive_worker, daemon=True, args=(
-            job_id, items, x, y, min_hits, start, end, p.get("adjust", "qfq"), min_drop))
+            job_id, items, x, y, min_hits, start, end, p.get("adjust", "qfq"), min_drop,
+            no_overlap))
         t.start()
         return jsonify({"job_id": job_id, "total": len(items), "x": x, "y": y,
-                        "min_drop": min_drop, "start": start, "end": end})
+                        "min_drop": min_drop, "no_overlap": no_overlap,
+                        "start": start, "end": end})
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()
         return jsonify({"error": f"统计启动失败：{e}"}), 200
@@ -2938,8 +2950,9 @@ def api_dive_status():
         return jsonify({"error": "任务不存在"}), 200
     out = {k: job[k] for k in ("id", "status", "done", "total", "started", "x", "y",
                                "min_drop", "min_hits", "sort", "start_date", "end_date",
-                               "ok_count", "sig_total", "drop_skip_total",
-                               "base_median", "base_avg", "base_win")}
+                               "no_overlap", "ok_count", "sig_total", "drop_skip_total",
+                               "overlap_skip_total", "base_median", "base_avg", "base_win",
+                               "base_down_rate", "base_deep_down_rate")}
     if job["status"] == "done":
         out["results"] = job["results"]
         out["failed_count"] = len(job["failed"])
