@@ -36,6 +36,7 @@ from ashare import legs as lg
 from ashare import losses as ls
 from ashare import luck as lk
 from ashare import dive as dv
+from ashare import probe as pb
 from ashare import moneyflow as mf
 from ashare import nearhigh as nh
 from ashare import relations as rel
@@ -2960,6 +2961,72 @@ def api_dive_status():
                           "error": f.get("msg", "")} for f in job["failed"][:30]]
         out["finished"] = job.get("finished")
     return jsonify(_with_industry(out))
+
+
+@app.route("/api/probe")
+def api_probe():
+    """单票「策略体检」：把批量选股那批策略统一成「事件 → 后 n 天收益」，给历史分布与最好/最坏走势。
+
+    参数：code（必填，6 位代码或本地库里的股票名）、n（未来交易日数，默认 10，1~60）、
+          md（覆盖月日，默认今天，只影响「同历窗口」那一行）、adjust（默认 qfq）。
+
+    只读本地 date/close 两列，不联网、不需要后台任务（单票约 40ms）。
+    """
+    code = (request.args.get("code") or "").strip()
+    if not code:
+        return jsonify({"error": "缺少代码"}), 200
+    try:
+        n = max(1, min(int(float(request.args.get("n", 10) or 10)), 60))
+    except (TypeError, ValueError):
+        n = 10
+    adjust = request.args.get("adjust", "qfq")
+
+    today = datetime.now()
+    month, day = today.month, today.day
+    md = str(request.args.get("md") or "").strip()
+    if md:
+        try:
+            mm, dd = md.split("-")[:2]
+            month, day = int(mm), int(dd)
+            if not (1 <= month <= 12 and 1 <= day <= 31):
+                month, day = today.month, today.day
+        except Exception:  # noqa: BLE001
+            pass
+
+    # 只认 6 位数字；不是就按名称在本地股票库里找（自选股传的都是代码，这只是兜底）
+    if not (len(code) == 6 and code.isdigit()):
+        hit = ""
+        try:
+            for r in ds.local_universe():
+                if r.get("name") == code:
+                    hit = r["code"]
+                    break
+        except Exception:  # noqa: BLE001
+            hit = ""
+        if not hit:
+            return jsonify({"error": f"认不出「{code}」：请输入 6 位代码，或本地库里的股票名"}), 200
+        code = hit
+
+    path = os.path.join(ds.KLINE_DIR, f"{code}_{adjust}.csv")
+    if not os.path.exists(path):
+        return jsonify({"error": f"{code} 本地没有 K 线缓存，先去行情页补一次数据"}), 200
+    try:
+        df = pb.read_ohlc(path)
+        if df is None:
+            return jsonify({"error": f"{code} 的本地缓存读不出来"}), 200
+        res = pb.analyze(df, n, month, day, today.year)
+        if not res.get("ok"):
+            return jsonify({"error": res.get("msg") or "算不了"}), 200
+        name = ""
+        try:
+            name = ds.name_cache_get(code)
+        except Exception:  # noqa: BLE001
+            name = ""
+        res.update({"code": code, "name": name, "adjust": adjust})
+        return jsonify(_with_industry(res))
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        return jsonify({"error": f"体检失败：{e}"}), 200
 
 
 @app.route("/api/legs/status")

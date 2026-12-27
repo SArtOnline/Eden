@@ -3435,7 +3435,8 @@ async function loadWatch() {
         <td>${fmt(q.pb)}</td>
         <td>${q.industry || '—'}</td>
         <td>${q.stage ? `<span class="stage-tag ${STAGE_CLS[q.stage] || ''}">${q.stage}</span>` : '—'}</td>
-        <td><button class="btn ghost small" data-chain="${it.code}" data-name="${it.name}" title="跳到行情页看它在原材料/生产/销售或服务里的关联图谱">关系链</button>
+        <td><button class="btn ghost small" data-probe="${it.code}" data-name="${it.name}" title="按批量选股那批策略，看这只票历史上触发后未来 n 天怎么走">体检</button>
+            <button class="btn ghost small" data-chain="${it.code}" data-name="${it.name}" title="跳到行情页看它在原材料/生产/销售或服务里的关联图谱">关系链</button>
             <button class="btn small" data-del="${it.code}">移除</button></td>
       </tr>`;
     }).join('') || '<tr><td colspan="10" style="text-align:center;color:#8b9bb4">还没有自选股，用顶部搜索框选中标的后点“加入自选”</td></tr>';
@@ -3449,6 +3450,13 @@ async function loadWatch() {
       // 跳到行情页看图：selectCode 会 loadKline → maybeChainMap 自动重建图谱
       selectCode(b.dataset.chain, b.dataset.name || b.dataset.chain);
       setTimeout(() => runChainMap(b.dataset.chain, { quiet: true }), 300);
+    });
+    $$('#watchTable [data-probe]').forEach((b) => b.onclick = (e) => {
+      e.stopPropagation();
+      $('#probeCode').value = b.dataset.probe;
+      loadProbe(b.dataset.probe);
+      const card = document.getElementById('probeCard');
+      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
     $$('#watchTable [data-del]').forEach((b) => b.onclick = async (e) => {
       e.stopPropagation();
@@ -3614,6 +3622,115 @@ async function loadSeasonal() {
   }
 }
 $('#seasonalBtn').onclick = loadSeasonal;
+
+/* ---------------- 策略体检：未来 n 天最好 / 最坏走势 ---------------- */
+let probeChartRef = null;
+
+async function loadProbe(codeArg) {
+  const btn = $('#probeBtn');
+  const code = String(codeArg || $('#probeCode').value || cur.code || '').trim();
+  if (!code) { toast('先在顶部搜索或自选股里选一只票'); return; }
+  const n = Math.max(1, Math.min(60, Math.round(+$('#probeN').value || 10)));
+  const md = $('#probeMd').value.trim();
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = '体检中…';
+  $('#probeInfo').textContent = '读本地缓存…';
+  try {
+    const url = `/api/probe?code=${encodeURIComponent(code)}&n=${n}&adjust=${adjust}`
+      + (md ? `&md=${encodeURIComponent(md)}` : '');
+    const r = await api(url);
+    if (r.error) { toast(r.error); $('#probeInfo').textContent = ''; return; }
+    renderProbe(r);
+    $('#probeInfo').textContent = `${r.name || ''} ${r.code} · K 线 ${r.date_from} ~ ${r.date_to}`;
+    if (r.code) $('#probeCode').value = r.code;
+  } catch (e) {
+    toast('体检失败：' + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = label;
+  }
+}
+
+function renderProbe(r) {
+  const q = r.quant || {};
+  const hasQ = q.p50 !== undefined && q.p50 !== null;
+  const trig = r.triggered || [];
+  $('#probeSummary').innerHTML = `
+    <div class="metric big"><div class="k">标的</div><div class="v" style="font-size:14px">${r.name ? nameWithInd(r) : r.code}</div></div>
+    <div class="metric"><div class="k">未来</div><div class="v">${r.n} 个交易日</div></div>
+    <div class="metric"><div class="k">全部事件样本</div><div class="v">${r.total_events}</div></div>
+    <div class="metric"><div class="k">混合中位数</div><div class="v ${cls(hasQ ? q.p50 : null)}">${hasQ ? pct(q.p50) : '—'}</div></div>
+    <div class="metric"><div class="k">混合区间 p10～p90</div><div class="v" style="font-size:12.5px">${hasQ ? pct(q.p10) + ' ~ ' + pct(q.p90) : '—'}</div></div>
+    <div class="metric"><div class="k">胜率 / 仍跌</div><div class="v" style="font-size:12.5px">${r.win === null ? '—' : fmt(r.win, 1) + '%'} / <span class="down">${r.down_rate === null ? '—' : fmt(r.down_rate, 1) + '%'}</span></div></div>
+    <div class="metric"><div class="k">历史最好</div><div class="v up">${r.best ? '+' + fmt(r.best.pct) + '%' : '—'}</div></div>
+    <div class="metric"><div class="k">历史最坏</div><div class="v down">${r.worst ? fmt(r.worst.pct) + '%' : '—'}</div></div>
+    <div class="metric"><div class="k">当前触发</div><div class="v ${trig.length ? 'up' : ''}">${trig.length} 条</div></div>`;
+
+  const rows = r.rows || [];
+  $('#probeTable tbody').innerHTML = rows.map((row) => {
+    if (!row.ok) {
+      return `<tr><td>${row.label}<div class="muted" style="font-size:11px">${row.mode}</div></td>
+        <td class="muted">无样本</td><td>0</td>
+        <td class="muted" colspan="7">历史里没出现这种形态（缺口作废 ${row.skip_gap || 0} 条、重叠跳过 ${row.skip_overlap || 0} 条、窗口未走完 ${row.skip_tail || 0} 条）</td>
+        <td class="muted">${row.last_sig_date || '—'}<div style="font-size:10.5px">${row.sig_days_since === null || row.sig_days_since === undefined ? '' : row.sig_days_since + ' 个交易日前'}</div></td>
+        <td class="muted">—</td></tr>`;
+    }
+    const cur = row.triggered
+      ? '<span style="color:#f2b544;font-weight:700">触发</span>'
+      : '<span class="muted">—</span>';
+    const nTip = `另有 ${row.skip_drop || 0} 条没跌够、${row.skip_gap || 0} 条缺口作废、${row.skip_overlap || 0} 条重叠跳过、${row.skip_tail || 0} 条窗口未走完`;
+    return `<tr>
+      <td>${row.label}<div class="muted" style="font-size:11px">${row.mode}</div></td>
+      <td>${cur}</td>
+      <td title="${String(nTip).replace(/"/g, '')}">${row.n}</td>
+      <td class="${cls(row.median)}">${pct(row.median)}</td>
+      <td class="${cls(row.avg)}">${pct(row.avg)}</td>
+      <td>${fmt(row.win, 1)}</td>
+      <td class="${cls(-(row.down_rate || 0))}">${fmt(row.down_rate, 1)}</td>
+      <td class="up" title="${row.best_date} 起 ${r.n} 天">+${fmt(row.best)}<div class="muted" style="font-size:10.5px">${row.best_date}</div></td>
+      <td class="down" title="${row.worst_date} 起 ${r.n} 天">${fmt(row.worst)}<div class="muted" style="font-size:10.5px">${row.worst_date}</div></td>
+      <td class="${row.triggered ? '' : 'muted'}" title="这条信号最近一次出现：${row.last_sig_date}；当前是否算触发看它距最新交易日的天数。被采样采用的那次是 ${row.last_date}（${row.days_since} 个交易日前）">${row.last_sig_date || '—'}<div style="font-size:10.5px">${row.sig_days_since === null || row.sig_days_since === undefined ? '' : row.sig_days_since + ' 个交易日前'}</div></td>
+      <td class="${cls(row.last_ret)}">${pct(row.last_ret)}</td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="11" style="text-align:center;color:#8b9bb4">没有可用的历史样本</td></tr>';
+
+  // 图：历史最好 / 最坏那次的逐日路径（T+0 归一化成 0%）
+  const box = document.getElementById('probeChart');
+  const b = r.best, w = r.worst;
+  if (box && typeof echarts !== 'undefined' && b && w && (b.path || []).length) {
+    if (!probeChartRef) {
+      probeChartRef = echarts.init(box);
+      window.addEventListener('resize', () => probeChartRef && probeChartRef.resize());
+    }
+    const xs = b.path.map((_, i) => 'T+' + i);
+    probeChartRef.setOption({
+      animation: false,
+      grid: { left: 46, right: 14, top: 30, bottom: 26 },
+      tooltip: { trigger: 'axis', valueFormatter: (v) => fmt(v) + '%' },
+      legend: { data: ['历史最好一次', '历史最坏一次'], textStyle: { color: '#9fb0c8', fontSize: 11 }, right: 6, top: 0 },
+      xAxis: { type: 'category', data: xs, axisLabel: { color: '#8b9bb4', fontSize: 10 }, axisLine: { lineStyle: { color: '#1e2a3a' } } },
+      yAxis: { type: 'value', axisLabel: { color: '#8b9bb4', fontSize: 10, formatter: '{value}%' }, splitLine: { lineStyle: { color: '#1e2a3a' } } },
+      series: [
+        { name: '历史最好一次', type: 'line', smooth: true, symbolSize: 4, data: b.path.map((p) => p.pct),
+          lineStyle: { width: 2, color: '#e5484d' }, itemStyle: { color: '#e5484d' } },
+        { name: '历史最坏一次', type: 'line', smooth: true, symbolSize: 4, data: w.path.map((p) => p.pct),
+          lineStyle: { width: 2, color: '#3ba55d' }, itemStyle: { color: '#3ba55d' } },
+      ],
+    }, true);
+  }
+
+  $('#probeDetail').innerHTML = `
+    <div class="hint" style="margin-top:8px">
+      <div><b>历史最好</b>：${b ? `${b.strategy} · ${b.date} 起 ${r.n} 天 <span class="up">+${fmt(b.pct)}%</span>` : '—'}</div>
+      <div><b>历史最坏</b>：${w ? `${w.strategy} · ${w.date} 起 ${r.n} 天 <span class="down">${fmt(w.pct)}%</span>` : '—'}</div>
+      <div><b>当前触发</b>：${trig.length
+        ? trig.map((t) => `${t.label}（${t.date}，${t.days_since} 个交易日前；样本 ${t.n} 次、中位 ${pct(t.median)}、胜率 ${fmt(t.win, 1)}%）`).join('；')
+        : '没有任何策略在当前时点触发 —— 这只票眼下不处于这些形态里，上面的最好 / 最坏只是历史极值，不是当下的参考'}</div>
+      <div><b>怎么读</b>：先看「混合中位数」和「p10～p90」定中枢与常态范围，再看「历史最好 / 最坏」知道极端能有多远；
+        最后看「当前触发」——只有触发了的策略，那一行的分布才对「现在」有参考价值。</div>
+    </div>`;
+}
+
+$('#probeBtn').onclick = () => loadProbe();
 $('#seasonalX').onchange = loadSeasonal;
 $('#seasonalY').onchange = loadSeasonal;
 $('#seasonalMd').onchange = loadSeasonal;

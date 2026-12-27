@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>A股量化终端 · 分析 / 回测 / 选股</title>
-<link rel="stylesheet" href="/static/style.css?v=20261227b16">
+<link rel="stylesheet" href="/static/style.css?v=20261227b18">
 </head>
 <body>
 <header class="topbar">
@@ -660,6 +660,40 @@
     </tr></thead><tbody></tbody></table></div>
     <div id="autoDetail"></div>
   </div>
+
+  <div class="chart-card" id="probeCard" style="margin-top:12px">
+    <div class="card-head">🩺 策略体检 · 未来 n 天的最好 / 最坏走势
+      <span class="muted" id="probeMeta">（把批量选股那批策略的口径统一成「事件 → 后 n 天」，看这只票历史上触发后的分布）</span>
+      <button class="btn ghost small" id="probeBtn">体检</button>
+    </div>
+    <div class="toolbar" style="margin:0 0 8px;padding:0;background:transparent;border:none">
+      <div class="field"><label>标的（代码或名称，空＝当前标的）</label>
+        <input id="probeCode" placeholder="600519" style="width:130px">
+      </div>
+      <div class="field"><label>未来 n 个交易日</label>
+        <input id="probeN" type="number" min="1" max="60" step="1" value="10" style="width:88px">
+      </div>
+      <div class="field"><label>同历窗口按哪个</label>
+        <input id="probeMd" placeholder="今天" style="width:100px">
+      </div>
+      <div class="field"><label>&nbsp;</label>
+        <span class="muted" id="probeInfo"></span>
+      </div>
+    </div>
+    <div class="hint" id="probeHint" style="margin:-2px 0 10px">
+      口径：<b>买入＝信号日收盘，卖出＝之后第 n 个交易日收盘</b>；一条信号占用「形成期 + n 天」，其间不再产生新信号（<b>不重叠</b>，同一次下跌只算一次）；
+      窗口内有停牌 / 缺口（相邻 &gt;12 天）整条作废。<b>同历窗口</b>那一行每年只有 1 个样本（今年不计入），其余是事件样本。
+      「当前触发」＝这条信号<b>最近一次出现</b>距最新交易日 ≤ max(2, n/2) 天（看原始信号，不看它有没有被采样采用，也不要求它未来 n 天已走完）。
+      <b>这是历史频率，不是预测</b>：最好 / 最坏都是历史上真发生过的那一次，不代表这次会重演。
+    </div>
+    <div class="metrics" id="probeSummary"></div>
+    <div id="probeChart" style="height:260px;margin:10px 0 4px"></div>
+    <div class="table-wrap"><table id="probeTable" class="tbl-compact"><thead><tr>
+      <th>策略（对应模式）</th><th>当前</th><th>样本</th><th>中位数</th><th>均值</th><th>胜率%</th><th>仍跌%</th>
+      <th>最好</th><th>最坏</th><th>最近触发</th><th title="最近一次被采样采用的那条信号，之后 n 个交易日的涨跌（和左边「最近触发」不是同一次）">最近一次后n天</th>
+    </tr></thead><tbody></tbody></table></div>
+    <div id="probeDetail"></div>
+  </div>
 </section>
 
 <!-- ================= 板块资金 ================= -->
@@ -841,7 +875,7 @@
 
 <div id="toast" class="toast hidden"></div>
 <script src="/static/echarts.min.js"></script>
-<script src="/static/app.js?v=20261227b16"></script>
+<script src="/static/app.js?v=20261227b18"></script>
 </body>
 </html>
 
