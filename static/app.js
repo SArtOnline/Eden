@@ -1197,7 +1197,8 @@ $('#scMode').onchange = (e) => {
   const hitMode = mode === 'holiday_hit';
   const sensMode = mode === 'holiday_sens';
   const foreignMode = mode === 'foreign';
-  const stat = swing || extreme || streak || volMode || profit || lossMode || nearMode || legsMode || holidayMode || hitMode || sensMode || foreignMode;
+  const luckMode = mode === 'luck';
+  const stat = swing || extreme || streak || volMode || profit || lossMode || nearMode || legsMode || holidayMode || hitMode || sensMode || foreignMode || luckMode;
   ['#scStrategyRow', '#scParams', '#scMinRow'].forEach((s) => $(s).classList.toggle('hidden', stat));
   ['#scUpRow', '#scDownRow', '#scSortRow'].forEach((s) => $(s).classList.toggle('hidden', !swing));
   ['#scExtPctRow', '#scExtSortRow'].forEach((s) => $(s).classList.toggle('hidden', !extreme));
@@ -1212,6 +1213,8 @@ $('#scMode').onchange = (e) => {
   ['#scHitUpRow', '#scHitDownRow', '#scHitSortRow'].forEach((s) => $(s).classList.toggle('hidden', !hitMode));
   ['#scSensUpRow', '#scSensDownRow', '#scSensMinRow', '#scSensSortRow'].forEach((s) => $(s).classList.toggle('hidden', !sensMode));
   $('#scForeignRow').classList.toggle('hidden', !foreignMode);
+  ['#scLuckXRow', '#scLuckYRow', '#scLuckMdRow', '#scLuckMinRow', '#scLuckGoodRow', '#scLuckSortRow']
+    .forEach((s) => $(s).classList.toggle('hidden', !luckMode));
   $('#runScanBtn').textContent = stat ? '开始统计' : '开始扫描';
   $('#scHint').textContent = swing
     ? '统计区间内每日涨跌幅：分别数出「单日涨幅 ≥ x%」和「单日跌幅 ≥ y%」的天数，按次数排名。'
@@ -1235,6 +1238,8 @@ $('#scMode').onchange = (e) => {
                   ? `数「节假日到底动了没有」：把每只票在每个节上的跨节涨跌拿出来，分别数 ≥ +x% 和 ≤ −y% 的次数与频率。同一套 analyze，和节假日涨跌表的数字一一对得上；样本越少的票次数越虚，所以频率和参与节数同屏给。`
                   : sensMode
                   ? `换个问题：它有多容易被节假日拉动。主指标「敏感度」= 平均 |跨节涨跌|%（不分方向），另给「首日敏感度」= 平均 |节后首日跳空|%；再配胜率（跨节>0 的比例）、±x%/y% 命中率、总市值。敏感度高但胜率 50% ≈ 抛硬币，只是硬币抛得高；命中率高但敏感度低 ≈ 动是动了，赚不回手续费。`
+                  : luckMode
+                  ? `把「抽签」跑遍本地缓存里的全部标的（约 5000 只，不联网、不受上面「股票池 / 数量 N」影响）：每年取最接近今天（或你填的月日）的交易日做锚点，锚点前 x 天买入、后 y 天卖出，只算卖出日已在历史上的年份（当年单列）。按中位数排，不按均值 —— 均值会被一年暴涨拉飞。`
                   : foreignMode
                   ? `外盘（美/英/德/法）休市时 A 股照常开门，所以不叫"节后跳空"：假前 N 日 → 外盘缺位期（A 股自己在没外盘指引时怎么走）→ 假后首日 → 假后 N 日 → 跨节合计，五段。日期按复活节算法 + 各国替代日规则逐日算，不写死放假表。`
                   : '首次扫描需要下载历史数据，之后走本地缓存会快很多。';
@@ -1260,6 +1265,8 @@ $('#scMode').onchange = (e) => {
                   ? '节假日 ±x% 命中排行 <span class="muted">（点表头排序，点行载入行情）</span>'
                   : sensMode
                   ? '节假日敏感度排行 <span class="muted">（点表头排序，点行载入行情；敏感度 = 平均 |跨节|%）</span>'
+                  : luckMode
+                  ? '好运股排行（抽签同口径） <span class="muted">（点表头排序，点行载入行情；中位数排序，最强/最弱单年独立成列）</span>'
                   : foreignMode
                   ? '每只票 × 每个外盘假日 <span class="muted">（点表头排序，点行载入行情；上方是列表汇总）</span>'
                   : '扫描结果 <span class="muted">（点表头排序，点行载入回测）</span>';
@@ -1293,6 +1300,7 @@ async function runScan() {
   if (mode === 'holiday_hit') return runHits();
   if (mode === 'holiday_sens') return runSens();
   if (mode === 'foreign') return runForeign();
+  if (mode === 'luck') return runLuck();
   const btn = $('#runScanBtn');
   btn.disabled = true; btn.textContent = '扫描中…';
   $('#scProgressWrap').classList.remove('hidden');
@@ -5032,3 +5040,138 @@ setTimeout(() => {
     }
   }).catch(() => {});
 }, 1500);
+
+
+/* ---------------- 好运股（抽签同口径，跑遍整池） ---------------- */
+let lastLuckJob = null;
+
+async function runLuck() {
+  const btn = $('#runScanBtn');
+  const x = Math.max(0, Math.min(20, Math.round(+$('#scLuckX').value || 0)));
+  const y = Math.max(0, Math.min(20, Math.round(+$('#scLuckY').value || 0)));
+  if (x + y < 1) { toast('前 x 天买入 与 后 y 天卖出 不能同时为 0（同一天买同一天卖，收益恒等于 0）'); return; }
+  const minYears = Math.max(1, Math.min(30, Math.round(+$('#scLuckMin').value || 5)));
+  btn.disabled = true; btn.textContent = '统计中…';
+  $('#scProgressWrap').classList.remove('hidden');
+  $('#scBar').style.width = '0%';
+  $('#scProgressText').textContent = '正在获取股票池…';
+  $('#scSummary').innerHTML = ''; $('#scFailed').innerHTML = ''; $('#scExtra').innerHTML = '';
+  $('#scActionBar').style.display = 'none';
+  try {
+    const d = await api('/api/luck', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        source: $('#scSource').value,
+        n: +$('#scN').value, board: $('#scBoard').value,
+        codes: $('#scCodes').value,
+        x, y, md: ($('#scLuckMd').value || '').trim(),
+        min_years: minYears,
+        only_good: $('#scLuckOnlyGood').checked,
+        sort: $('#scLuckSort').value,
+        adjust,
+      }),
+    });
+    if (d.error) { toast(d.error); btn.disabled = false; btn.textContent = '开始统计'; return; }
+    lastLuckJob = d.job_id;
+    pollLuck(d.job_id, d.total);
+  } catch (e) {
+    toast('统计失败：' + e.message);
+    btn.disabled = false; btn.textContent = '开始统计';
+  }
+}
+
+function pollLuck(jobId, total) {
+  clearInterval(scanTimer);
+  scanTimer = setInterval(async () => {
+    try {
+      const s = await api('/api/luck/status?id=' + jobId);
+      const p = total ? Math.round((s.done / s.total) * 100) : 0;
+      $('#scBar').style.width = p + '%';
+      $('#scProgressText').textContent = `已处理 ${s.done}/${s.total}（${p}%）` + (s.status === 'done' ? ' · 完成' : ' · 读本地缓存，不联网');
+      if (s.status === 'done') {
+        clearInterval(scanTimer);
+        $('#runScanBtn').disabled = false;
+        $('#runScanBtn').textContent = '开始统计';
+        renderLuck(s);
+        toast(`统计完成：有效 ${s.ok_count}/${s.total} 只，好运股 ${s.good_count} 只，返回 ${s.results.length} 行`);
+      }
+    } catch (e) { console.warn(e); }
+  }, 1200);
+}
+
+function renderLuck(s) {
+  const rows = s.results || [];
+  const signTone = (r) => ({ up: 'up', down: 'down' }[r.sign_tone] || 'muted');
+  const ss = rows.filter((r) => r.sign_key === 'ss').length;
+  const up = rows.filter((r) => r.sign_tone === 'up').length;
+  const medAvg = rows.length ? rows.reduce((a, r) => a + (r.median_hold || 0), 0) / rows.length : 0;
+  const plan = `前 ${s.x} 天买入 → 后 ${s.y} 天卖出` + (s.x === 0 ? '（锚定日当天买）' : '');
+  $('#scSummary').innerHTML = `
+    <div class="metric"><div class="k">有效标的</div><div class="v">${s.ok_count}/${s.total}</div></div>
+    <div class="metric"><div class="k">好运股（样本≥${s.min_years}年·中位数>0·胜率≥50%）</div><div class="v up">${s.good_count} 只</div></div>
+    <div class="metric"><div class="k">其中上签及以上</div><div class="v up">${up} 只</div></div>
+    <div class="metric"><div class="k">上上签</div><div class="v up">${ss} 只</div></div>
+    <div class="metric"><div class="k">本榜平均中位数</div><div class="v ${cls(medAvg)}">${fmt(medAvg)}%</div></div>
+    <div class="metric"><div class="k">持仓窗口</div><div class="v" style="font-size:13px">${plan}</div></div>
+    <div class="metric big"><div class="k">锚定 / 当年</div><div class="v" style="font-size:13px">${s.md} · ${s.year} 年单列不计入</div></div>`;
+
+  $('#scFailed').innerHTML = (s.failed || []).length
+    ? `没算出来的 ${s.failed_count} 只（多为本地没缓存或历史太短）：` + s.failed.slice(0, 10).map((f) => `${f.code}${f.name ? ' ' + f.name : ''}（${f.error}）`).join('；')
+    : '';
+
+  const goods = s.goods || [];
+  $('#scExtra').innerHTML = `
+    ${goods.length ? `<div style="margin-bottom:6px"><b>好运股前 5</b>：` + goods.slice(0, 5).map((r) =>
+      `<span class="up">${r.name || r.code}</span>（${r.sign_label || '—'}，中位 ${fmt(r.median_hold)}%，${r.n} 年 ${fmt(r.win_rate, 1)}% 胜）`).join('；') + `</div>` : ''}
+    <div style="margin-bottom:4px"><b>口径与自选股抽签一致</b>：每年取最接近 ${s.md} 的交易日做锚点，
+      ${s.x === 0 ? '锚点当天' : `锚点前 ${s.x} 个交易日`}买入、${s.y === 0 ? '锚点当天' : `锚点后 ${s.y} 个交易日`}卖出；
+      窗口内相邻 K 线间隔超过 12 天（停牌/缺口）的年份整段作废，当年单列不计入。样本年数就是有效年数。</div>
+    <div style="margin-bottom:4px"><b>排序用中位数</b>，不是均值：一年 +50%、其余年份小亏的票，均值能排第一，但那是运气不是节奏；
+      中位数说的才是「普通的一年会怎样」。最强/最弱单年独立成列，让你一眼看出这个中位数是被哪一年撑起来、又被哪一年砸下去的。</div>
+    <div><b>这不是选股信号</b>：它回答的是「历史上这个日期窗口，这只票一般怎么走」，是历史频率不是预测；
+      中位数 +8% 也不代表今年会 +8%。用它筛出「节奏顺」的票，再自己看基本面和位置。</div>`;
+
+  const cols = [
+    ['code', '代码'], ['name', '名称'], ['sign_label', '签'], ['n', '样本年'],
+    ['median_hold', '中位数%'], ['avg_hold', '平均%'], ['win_rate', '胜率%'],
+    ['year_span', '样本区间'], ['best_hold', '最强单年%'], ['worst_hold', '最弱单年%'],
+    ['avg_seg1', '前段均值%'], ['avg_seg2', '后段均值%'], ['live_so_far', '当年已走%'],
+  ];
+  rows.forEach((r) => { r.year_span = r.year_from && r.year_to ? `${r.year_from}–${r.year_to}` : '—'; });
+  const tip = (r, k) => {
+    const m = {
+      median_hold: `${r.n} 年里中间那一年是 ${fmt(r.median_hold)}%；胜利 ${r.up_years} 年 / 失败 ${r.down_years} 年`,
+      avg_hold: r.warn || '',
+      best_hold: r.best_year ? `${r.best_year} 年：${fmt(r.best_hold)}%` : '',
+      worst_hold: r.worst_year ? `${r.worst_year} 年：${fmt(r.worst_hold)}%` : '',
+      avg_seg1: `锚点前这段（买入到锚定日）历史均值`,
+      avg_seg2: `锚定日到卖出（后 ${s.y} 天）历史均值`,
+      live_so_far: r.live_need ? `今年已走 ${r.live_bars}/${r.live_need} 个交易日（未完成，不计入统计）` : '今年窗口还没开始',
+      n: r.gap_skip ? `另有 ${r.gap_skip} 年因停牌/数据缺口被排除` : '',
+      sign_label: r.warn || '',
+    };
+    const t = m[k];
+    return t ? ` title="${String(t).replace(/"/g, '')}"` : '';
+  };
+  $('#scTable thead').innerHTML = '<tr>' + cols.map(([k, t]) =>
+    `<th data-key="${k}">${t}</th>`).join('') + '</tr>';
+  $('#scTable tbody').innerHTML = rows.map((r) => `<tr data-code="${r.code}" data-name="${r.name}" data-stage="${r.stage || ''}">` +
+    cols.map(([k]) => {
+      if (k === 'code') return `<td class="code-cell">${r.code}</td>`;
+      if (k === 'name') return `<td>${nameWithInd(r)}</td>`;
+      if (k === 'sign_label') return `<td class="${signTone(r)}"${tip(r, k)}><b>${r.sign_label || '—'}</b></td>`;
+      if (k === 'n') return `<td${tip(r, k)}>${r.n}</td>`;
+      if (k === 'year_span') return `<td class="muted">${r.year_span}</td>`;
+      if (k === 'best_hold' || k === 'worst_hold') {
+        return `<td class="${cls(r[k])}"${tip(r, k)}>${fmt(r[k])}</td>`;
+      }
+      if (['median_hold', 'avg_hold', 'win_rate', 'avg_seg1', 'avg_seg2', 'live_so_far'].includes(k)) {
+        return `<td class="${cls(r[k])}"${tip(r, k)}>${r[k] === null || r[k] === undefined ? '—' : fmt(r[k])}</td>`;
+      }
+      return `<td>${fmt(r[k])}</td>`;
+    }).join('') + '</tr>').join('');
+  $$('#scTable tbody tr').forEach((tr) => tr.onclick = () => selectCode(tr.dataset.code, tr.dataset.name));
+  makeSortable('#scTable', rows, cols, (r) => selectCode(r.code, r.name));
+  $('#scActionBar').style.display = 'none';
+}
+

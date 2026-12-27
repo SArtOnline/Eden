@@ -34,6 +34,7 @@ from ashare import holidays as hl
 from ashare import indicators as ind
 from ashare import legs as lg
 from ashare import losses as ls
+from ashare import luck as lk
 from ashare import moneyflow as mf
 from ashare import nearhigh as nh
 from ashare import relations as rel
@@ -64,6 +65,7 @@ HIT_JOBS: dict[str, dict] = {}
 SENS_JOBS: dict[str, dict] = {}
 NEAR_JOBS: dict[str, dict] = {}
 LEGS_JOBS: dict[str, dict] = {}
+LUCK_JOBS: dict[str, dict] = {}
 SECTOR_JOBS: dict[str, dict] = {}
 JOB_LOCK = threading.Lock()
 
@@ -1912,7 +1914,17 @@ def _industry_map() -> dict:
     try:
         m = {s["code"]: (s.get("industry") or "") for s in ds.get_snapshot()}
     except Exception:  # noqa: BLE001
-        return _IND_CACHE["map"] or {}
+        m = {}
+    m = {c: i for c, i in m.items() if i}
+    # 东财 clist 被限流时快照只剩第一页（100 只），行业标签会全空；
+    # 本地还有一份新浪行业表（约 3000 只），先拿它把缺的补上，别让列表裸着。
+    if len(m) < 1000:
+        try:
+            for c, ind in mf.industry_map().items():
+                if ind:
+                    m.setdefault(c, ind)
+        except Exception:  # noqa: BLE001
+            pass
     if m:
         _IND_CACHE["ts"] = now
         _IND_CACHE["map"] = m
@@ -1946,6 +1958,39 @@ def _with_industry(obj, imap=None):
 
 
 # ------------------------------------------------------------------ 涨跌频率排行
+def _local_kline_pool(adjust: str = "qfq") -> list[dict]:
+    """本地缓存里的全部标的（完全不联网）：只有本地真有 K 线缓存的票才进池。
+
+    名称直接从 CSV 尾部那根取（补数据时会写 name 列），取不到的留空、前端只显示代码。
+    为什么需要它：东财快照单独挂掉时「按市值取前 N」只能拿到第一页 100 只，
+    而批量类策略真正能跑的票本来就要求「本地有缓存」——直接按缓存清单出池更准也更稳。
+    """
+    suffix = f"_{adjust}.csv"
+    out: list[dict] = []
+    try:
+        names = os.listdir(ds.KLINE_DIR)
+    except Exception:  # noqa: BLE001
+        return out
+    for fn in sorted(names):
+        if not fn.endswith(suffix) or fn.startswith(("idx_", "_")):
+            continue
+        code = fn[: -len(suffix)]
+        if not (len(code) == 6 and code.isdigit()):
+            continue
+        nm = ""
+        try:
+            nm = ds.name_cache_get(code)          # 本地名册优先（6000 条，不走网络）
+        except Exception:  # noqa: BLE001
+            nm = ""
+        if not nm:
+            try:
+                nm = tsy._tail_name(os.path.join(ds.KLINE_DIR, fn))
+            except Exception:  # noqa: BLE001
+                nm = ""
+        out.append({"code": code, "name": nm})
+    return out
+
+
 def _pick_items(p: dict) -> list[dict]:
     """按前端选择的来源（市值前 N / 自选 / 手输 / 命名股票池）取标的清单。"""
     source = p.get("source", "pool")
@@ -2629,6 +2674,141 @@ def api_legs():
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()
         return jsonify({"error": f"统计启动失败：{e}"}), 200
+
+
+# ------------------------------------------------------------------ 批量好运股（抽签同口径）
+def _luck_worker(job_id: str, items: list[dict], month: int, day: int, x: int, y: int,
+                 min_years: int, this_year: int, adjust: str) -> None:
+    """全池逐只跑抽签：前 x 天买入、后 y 天卖出，按历史同历窗口统计。
+
+    只读本地缓存里的 date/close 两列（抽签本身也只用这两列），
+    所以不吃网络、不与「补最新」抢数据源；本地没缓存的票直接记失败、不联网。
+    """
+    job = LUCK_JOBS[job_id]
+    rows: list[dict] = []
+    lock = threading.Lock()
+    done = [0]
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    def work(item):
+        code, name = item["code"], item.get("name", "")
+        try:
+            path = os.path.join(ds.KLINE_DIR, f"{code}_{adjust}.csv")
+            if not os.path.exists(path):
+                return {"code": code, "name": name, "ok": False,
+                        "msg": "本地没有这只票的缓存，先去行情页补一次数据"}
+            df = lk.read_close(path)
+            if df is None:
+                return {"code": code, "name": name, "ok": False, "msg": "本地缓存读不出来"}
+            r = lk.analyze(df, month, day, x, y, this_year)
+            r.update({"code": code, "name": name})
+            if r.get("ok"):
+                r["good"] = lk.is_good(r, min_years=min_years)
+            return r
+        except Exception as e:  # noqa: BLE001
+            return {"code": code, "name": name, "ok": False, "msg": str(e)[:120]}
+        finally:
+            with lock:
+                done[0] += 1
+                job["done"] = done[0]
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        for r in ex.map(work, items):
+            rows.append(r)
+
+    ok = [r for r in rows if r.get("ok")]
+    job["all_rows"] = lk.rank(ok, job.get("sort") or "median", min_years)
+    job["goods"] = [r for r in job["all_rows"] if r.get("good")]
+    job["results"] = job["goods"] if job.get("only_good") else job["all_rows"]
+    job["failed"] = [r for r in rows if not r.get("ok")]
+    job["ok_count"] = len(ok)
+    job["good_count"] = len(job["goods"])
+    job["status"] = "done"
+    job["finished"] = now_str()
+
+
+@app.route("/api/luck", methods=["POST"])
+def api_luck():
+    """批量「好运股」：把抽签（前 x 天买入、后 y 天卖出）跑遍整池，按历史中位数排行。
+
+    参数：x（默认 0）、y（默认 3）、md（覆盖月日，默认今天）、min_years（默认 5）、
+          only_good（默认 true，只回好运股）、sort（median/avg/win/best/worst/n/sign）、
+          source / n / board / codes（股票池）、adjust（默认 qfq）。
+    """
+    p = request.get_json(silent=True) or {}
+    try:
+        x = max(0, min(int(float(p.get("x", 0) or 0)), 20))
+        y = max(0, min(int(float(p.get("y", 3) or 3)), 20))
+    except (TypeError, ValueError):
+        return jsonify({"error": "x / y 只能是整数天数"}), 200
+    if x + y < 1:
+        return jsonify({"error": "x 和 y 不能同时为 0（同一天买同一天卖，收益恒等于 0）"}), 200
+    try:
+        min_years = max(1, min(int(float(p.get("min_years", 5) or 5)), 30))
+    except (TypeError, ValueError):
+        min_years = 5
+
+    today = datetime.now()
+    month, day = today.month, today.day
+    md = str(p.get("md") or "").strip()
+    if md:
+        try:
+            mm, dd = md.split("-")[:2]
+            month, day = int(mm), int(dd)
+            if not (1 <= month <= 12 and 1 <= day <= 31):
+                month, day = today.month, today.day
+        except Exception:  # noqa: BLE001
+            pass
+
+    try:
+        src = str(p.get("source") or "")
+        # 默认扫「本地缓存全池」：这个策略本来就只吃本地 CSV，不依赖行情快照；
+        # 明确要自选股 / 手输 / 命名池时才按那些来源取。
+        if src in ("watchlist", "manual") or src.startswith("pool:"):
+            items = _pick_items(p)
+        else:
+            items = _local_kline_pool(p.get("adjust", "qfq"))
+        if not items:
+            return jsonify({"error": "本地一只票的缓存都没有，先去行情页补一次数据"}), 200
+        job_id = uuid.uuid4().hex[:12]
+        LUCK_JOBS[job_id] = {
+            "id": job_id, "status": "running", "done": 0, "total": len(items),
+            "started": now_str(), "results": [], "all_rows": [], "goods": [], "failed": [],
+            "ok_count": 0, "good_count": 0,
+            "x": x, "y": y, "md": f"{month:02d}-{day:02d}", "min_years": min_years,
+            "only_good": bool(p.get("only_good", True)),
+            "sort": str(p.get("sort") or "median"),
+            "adjust": p.get("adjust", "qfq"), "year": today.year,
+        }
+        t = threading.Thread(target=_luck_worker, daemon=True, args=(
+            job_id, items, month, day, x, y, min_years, today.year, p.get("adjust", "qfq")))
+        t.start()
+        return jsonify({"job_id": job_id, "total": len(items), "x": x, "y": y,
+                        "md": f"{month:02d}-{day:02d}"})
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        return jsonify({"error": f"统计启动失败：{e}"}), 200
+
+
+@app.route("/api/luck/status")
+def api_luck_status():
+    job_id = request.args.get("id", "")
+    job = LUCK_JOBS.get(job_id)
+    if not job:
+        return jsonify({"error": "任务不存在"}), 200
+    out = {k: job[k] for k in ("id", "status", "done", "total", "started",
+                               "x", "y", "md", "min_years", "only_good", "sort",
+                               "year", "ok_count", "good_count")}
+    if job["status"] == "done":
+        out["results"] = job["results"]
+        out["goods"] = job["goods"][:50]
+        out["goods_count"] = job.get("good_count", 0)
+        out["failed_count"] = len(job["failed"])
+        out["failed"] = [{"code": f["code"], "name": f.get("name", ""),
+                          "error": f.get("msg", "")} for f in job["failed"][:30]]
+        out["finished"] = job.get("finished")
+    return jsonify(_with_industry(out))
 
 
 @app.route("/api/legs/status")
