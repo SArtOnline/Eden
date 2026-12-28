@@ -1295,6 +1295,8 @@ async function runScan() {
   const mode = $('#scMode').value;
   const cc = $('#chainCard');
   if (cc) { cc.classList.add('hidden'); cc.innerHTML = ''; }   // 新跑一轮先收掉上一轮的链路汇总
+  const lf = $('#scLuckFilter');
+  if (lf && mode !== 'luck') { lf.classList.add('hidden'); luckState = null; }
   if (mode === 'swing') return runSwing();
   if (mode === 'extreme') return runExtreme();
   if (mode === 'streak') return runStreak();
@@ -5280,11 +5282,71 @@ function renderLuck(s) {
   };
   $('#scTable thead').innerHTML = '<tr>' + cols.map(([k, t]) =>
     `<th data-key="${k}">${t}</th>`).join('') + '</tr>';
+  luckState = { s, cols, tip, allRows: rows.slice() };
+  $('#scLuckFilter').classList.remove('hidden');
+  renderLuckChips();
+  applyLuckFilter();
+  $('#scActionBar').style.display = 'none';
+}
+
+/* ---- 好运股结果的过滤：只看指定签档 + 只看指定的票 ---- */
+const LUCK_SIGNS = [
+  ['ss', '上上签', 'up'], ['s', '上签', 'up'], ['sj', '小吉', 'up'], ['mid', '中签', 'mid'],
+  ['xj', '小凶', 'down'], ['x', '下签', 'down'], ['xx', '下下签', 'down'], ['na', '样本不足', 'mid'],
+];
+let luckState = null;               // { s, cols, tip, allRows }
+let luckSignPicked = new Set();     // 选中的签档 key；空 = 不过滤
+let luckPickText = '';              // 「只看指定的票」输入
+
+function luckRowSign(r) { return r.sign_key || 'na'; }
+
+function renderLuckChips() {
+  if (!luckState) return;
+  const cnt = {};
+  luckState.allRows.forEach((r) => { const k = luckRowSign(r); cnt[k] = (cnt[k] || 0) + 1; });
+  $('#scLuckChips').innerHTML = LUCK_SIGNS.map(([k, label, tone]) => {
+    const n = cnt[k] || 0;
+    const on = luckSignPicked.has(k);
+    return `<span class="sign-chip${on ? ' on' : ''}${n ? '' : ' zero'} t-${tone}" data-sign="${k}"
+      title="点击${on ? '取消' : '只看'}这一类（可多选）">${label}<span class="n">${n}</span></span>`;
+  }).join('');
+  $$('#scLuckChips [data-sign]').forEach((el) => el.onclick = () => {
+    const k = el.dataset.sign;
+    if (luckSignPicked.has(k)) luckSignPicked.delete(k); else luckSignPicked.add(k);
+    renderLuckChips();
+    applyLuckFilter();
+  });
+}
+
+function luckRowMatched(r) {
+  if (luckSignPicked.size && !luckSignPicked.has(luckRowSign(r))) return false;
+  const txt = luckPickText.trim();
+  if (!txt) return true;
+  const parts = txt.split(/[,，、\s]+/).filter(Boolean);
+  return parts.some((p) => String(r.code || '').includes(p) || String(r.name || '').includes(p));
+}
+
+function applyLuckFilter() {
+  if (!luckState) return;
+  const rows = luckState.allRows.filter(luckRowMatched);
+  paintLuckRows(rows);
+  const total = luckState.allRows.length;
+  const bits = [];
+  if (luckSignPicked.size) bits.push('签档 ' + LUCK_SIGNS.filter(([k]) => luckSignPicked.has(k)).map(([, l]) => l).join('/'));
+  if (luckPickText.trim()) bits.push('票 ' + luckPickText.trim());
+  $('#scLuckShow').textContent = bits.length
+    ? `命中 ${rows.length} / ${total} 行（${bits.join('；')}）`
+    : `共 ${total} 行`;
+}
+
+function paintLuckRows(rows) {
+  if (!luckState) return;
+  const { cols, tip } = luckState;
   $('#scTable tbody').innerHTML = rows.map((r) => `<tr data-code="${r.code}" data-name="${r.name}" data-stage="${r.stage || ''}">` +
     cols.map(([k]) => {
       if (k === 'code') return `<td class="code-cell">${r.code}</td>`;
       if (k === 'name') return `<td>${nameWithInd(r)}</td>`;
-      if (k === 'sign_label') return `<td class="${signTone(r)}"${tip(r, k)}><b>${r.sign_label || '—'}</b></td>`;
+      if (k === 'sign_label') return `<td class="${luckTone(r)}"${tip(r, k)}><b>${r.sign_label || '—'}</b></td>`;
       if (k === 'n') return `<td${tip(r, k)}>${r.n}</td>`;
       if (k === 'year_span') return `<td class="muted">${r.year_span}</td>`;
       if (k === 'best_hold' || k === 'worst_hold') {
@@ -5295,10 +5357,27 @@ function renderLuck(s) {
       }
       return `<td>${fmt(r[k])}</td>`;
     }).join('') + '</tr>').join('');
-  $$('#scTable tbody tr').forEach((tr) => tr.onclick = () => selectCode(tr.dataset.code, tr.dataset.name));
+  if (!rows.length) {
+    $('#scTable tbody').innerHTML = '<tr><td colspan="13" style="text-align:center;color:#8b9bb4;padding:18px">当前筛选下没有命中的行——点「清除筛选」回到全榜</td></tr>';
+  }
+  $$('#scTable tbody tr').forEach((tr) => { if (tr.dataset.code) tr.onclick = () => selectCode(tr.dataset.code, tr.dataset.name); });
   makeSortable('#scTable', rows, cols, (r) => selectCode(r.code, r.name));
-  $('#scActionBar').style.display = 'none';
 }
+
+function luckTone(r) { return ({ up: 'up', down: 'down' }[r.sign_tone] || 'muted'); }
+
+$('#scLuckPick').oninput = () => {
+  luckPickText = $('#scLuckPick').value;
+  clearTimeout(window.__luckPickT);
+  window.__luckPickT = setTimeout(applyLuckFilter, 180);
+};
+$('#scLuckClear').onclick = () => {
+  luckSignPicked.clear();
+  luckPickText = '';
+  $('#scLuckPick').value = '';
+  renderLuckChips();
+  applyLuckFilter();
+};
 
 
 /* ---------------- 连跌后反弹（前 x 天连跌 → 后 y 天，跑遍整池） ---------------- */

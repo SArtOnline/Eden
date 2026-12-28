@@ -289,3 +289,18 @@ td.up{color:var(--up)} td.down{color:var(--down)}
 #seasonalTable tr.seasonal-row.picked{background:rgba(255,209,102,.07);box-shadow:inset 2px 0 0 #ffd166}
 #seasonalTable td:nth-child(10){white-space:normal;max-width:340px;min-width:200px}
 #seasonalTable td:nth-child(3){white-space:nowrap}
+
+/* 好运股结果过滤：签档 chips */
+.sign-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:14px;
+  font-size:12px;font-weight:600;line-height:18px;cursor:pointer;user-select:none;
+  border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.05);color:#9aa7b8;transition:.12s}
+.sign-chip .n{font-weight:500;font-size:11px;opacity:.75}
+.sign-chip:hover{border-color:rgba(255,255,255,.34);color:#e6edf6}
+.sign-chip.t-up{color:#ff7b82;background:rgba(255,90,95,.10);border-color:rgba(255,90,95,.26)}
+.sign-chip.t-down{color:#5bd6a2;background:rgba(70,190,140,.10);border-color:rgba(70,190,140,.24)}
+.sign-chip.t-mid{color:#9aa7b8}
+.sign-chip.zero{opacity:.34}
+.sign-chip.on{box-shadow:0 0 0 2px rgba(90,150,255,.55) inset;border-color:rgba(120,170,255,.8);color:#fff;opacity:1}
+.sign-chip.on.t-up{background:rgba(255,90,95,.24)}
+.sign-chip.on.t-down{background:rgba(70,190,140,.24)}
+.sign-chip.on.t-mid{background:rgba(255,255,255,.16)}

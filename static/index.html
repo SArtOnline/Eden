@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>A股量化终端 · 分析 / 回测 / 选股</title>
-<link rel="stylesheet" href="/static/style.css?v=20261227b18">
+<link rel="stylesheet" href="/static/style.css?v=20261228b19">
 </head>
 <body>
 <header class="topbar">
@@ -494,6 +494,19 @@
       <div id="chainCard" class="chain-card hidden" title="按产业链三段统计本次结果：区间涨跌正负的只数"></div>
       <div id="scFailed" class="hint" style="margin:-6px 0 10px"></div>
       <div id="scExtra" class="hint" style="margin:-6px 0 12px"></div>
+      <div id="scLuckFilter" class="hint hidden" style="margin:-8px 0 12px;padding:8px 10px;border:1px solid #223046;border-radius:8px;background:#0f1826">
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px">
+          <b style="margin-right:2px">只看签档</b>
+          <span id="scLuckChips" style="display:inline-flex;flex-wrap:wrap;gap:6px"></span>
+          <span class="muted" style="margin-left:4px">（不选＝全部；可多选）</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+          <b>只看指定的票</b>
+          <input id="scLuckPick" placeholder="代码或名称，逗号/空格分隔，如 600519 中文在线" style="flex:1;min-width:200px;max-width:420px">
+          <span id="scLuckShow" class="muted"></span>
+          <button class="btn ghost small" id="scLuckClear">清除筛选</button>
+        </div>
+      </div>
       <div id="scActionBar" class="hint" style="display:none;margin:-6px 0 12px">
         <label style="margin-right:6px">排除前
           <input id="scExcludeN" type="number" value="0" min="0" step="1"
@@ -875,7 +888,7 @@
 
 <div id="toast" class="toast hidden"></div>
 <script src="/static/echarts.min.js"></script>
-<script src="/static/app.js?v=20261227b18"></script>
+<script src="/static/app.js?v=20261228b19"></script>
 </body>
 </html>
 
