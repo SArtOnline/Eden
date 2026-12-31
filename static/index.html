@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>A股量化终端 · 分析 / 回测 / 选股</title>
-<link rel="stylesheet" href="/static/style.css?v=20261231b29">
+<link rel="stylesheet" href="/static/style.css?v=20261231b30">
 </head>
 <body>
 <header class="topbar">
@@ -630,53 +630,6 @@
     </tr></thead><tbody></tbody></table></div>
     <div id="seasonalDetail"></div>
 
-    <div style="border-top:1px solid #1e2a3a;margin:16px 0 10px"></div>
-    <div class="card-head" style="font-size:13.5px">🎯 抽签准确率 · 这套签在某一年 / 某个月准不准
-      <span class="muted" id="accMeta">（留一验证：每条样本用「除它以外」的同票同月日样本算签，再看它自己算不算兑现）</span>
-      <button class="btn ghost small" id="accBtn">算准确率</button>
-    </div>
-    <div class="toolbar" style="margin:0 0 8px;padding:0;background:transparent;border:none">
-      <div class="field"><label>分组</label>
-        <select id="accGroup" style="width:300px">
-          <option value="stock_year" selected>按股票 × 年（每票一行，按准确率排）</option>
-          <option value="stock_month">按股票 × 月（每票一行，按准确率排）</option>
-          <option value="year">按年（跨股票汇总，逐年份）</option>
-          <option value="month">按月（跨股票汇总，1~12 月）</option>
-        </select>
-      </div>
-      <div class="field"><label>前 x 天买入</label>
-        <input id="accX" type="number" min="0" max="20" step="1" value="0" style="width:88px">
-      </div>
-      <div class="field"><label>后 y 天卖出</label>
-        <input id="accY" type="number" min="0" max="20" step="1" value="3" style="width:88px">
-      </div>
-      <div class="field"><label>按哪个月日（空＝今天）</label>
-        <input id="accMd" placeholder="12-25" style="width:110px">
-      </div>
-      <div class="field"><label>排序</label>
-        <select id="accSort" style="width:200px">
-          <option value="rate" selected>准确率优先（默认）</option>
-          <option value="n">样本数优先</option>
-          <option value="ret">实际均值优先</option>
-        </select>
-      </div>
-    </div>
-    <div class="hint" id="accHint" style="margin:-2px 0 10px">
-      <b>口径＝抽签规格对账</b>：对每一条样本（某只票、某一年的那一次抽签），历史签只用
-      <b>该年之前</b>的同票同月日样本算（n / 均值 / 胜率），再拿<b>当年实际签</b>跟它对账 ——
-      既不含当年、也不看未来，和自选股抽签卡里「今年实际签 / 兑现率」是同一把尺子。
-      命中＝<b>方向对 或 实际收益 ≥ 历史均值</b>（实际比预测更好也算）。
-      <b>按年</b>固定当前月日、只换年份；<b>按月</b>把 1~12 月都扫一遍（日不变，2 月 31 日这类夹到月末）。
-      <b>按股票 × 年</b>：每格就是该年那一次抽签，<span class="up">✓</span> 兑现 /
-      <span style="color:#e0b34d">✓</span> 方向没对但比预测好 / <span class="down">✗</span> 没兑现，鼠标悬停看历史签、实际签和收益；
-      <b>按股票 × 月</b>：每格是该票这一月跨年的命中率。最右「整体准确率」是排序依据，点列头可改按某一年 / 某一月排。
-      最早的几年因为「之前没有足够历史」判不了，显示 — 。
-    </div>
-    <div class="metrics" id="accSummary"></div>
-    <div class="table-wrap"><table id="accTable" class="tbl-compact"><thead id="accHead"><tr>
-      <th>分组</th><th>样本</th><th>准确率</th><th>方向对</th><th>优于预测</th><th>同签</th>
-      <th>实际均值</th><th>实际中位</th><th>预测均值</th><th>最好</th><th>最差</th><th>备注</th>
-    </tr></thead><tbody></tbody></table></div>    <div id="accNote" class="hint" style="margin-top:6px;color:#8b9bb4"></div>
 
     <div style="border-top:1px solid #1e2a3a;margin:16px 0 10px"></div>
     <div class="card-head" style="font-size:13.5px">🎲 自动抽 · 未来 N 天里哪天买、持多久最"好运"
@@ -938,7 +891,7 @@
 
 <div id="toast" class="toast hidden"></div>
 <script src="/static/echarts.min.js"></script>
-<script src="/static/app.js?v=20261231b29"></script>
+<script src="/static/app.js?v=20261231b30"></script>
 </body>
 </html>
 

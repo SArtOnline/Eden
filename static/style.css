@@ -278,16 +278,6 @@ td.up{color:var(--up)} td.down{color:var(--down)}
 .sf-bar{display:inline-block;height:9px;border-radius:2px;vertical-align:middle}
 .sm-legend{font-size:11px;color:var(--muted);margin:2px 0 6px}
 
-/* ---------------- 抽签准确率矩阵：股票 / 整体准确率 两列横向滚动固定 ---------------- */
-#accTable{border-collapse:separate;border-spacing:0}
-#accTable th.acc-fix1,#accTable td.acc-fix1{position:sticky;left:0;z-index:3;background:#111823;
-  text-align:left;width:124px;min-width:124px;max-width:124px;overflow:hidden;text-overflow:ellipsis}
-#accTable th.acc-fix2,#accTable td.acc-fix2{position:sticky;left:124px;z-index:3;background:#111823;
-  text-align:center;width:92px;min-width:92px;box-shadow:2px 0 0 #1e2a3a}
-#accTable thead th.acc-fix1,#accTable thead th.acc-fix2{background:#131d29;z-index:5;text-align:center}
-#accTable thead th.acc-fix1{text-align:left}
-#accTable tbody tr:hover td.acc-fix1,#accTable tbody tr:hover td.acc-fix2{background:#131c28}
-
 /* ---------------- 今日同历（季节效应） ---------------- */
 .sign-tag{display:inline-block;padding:1px 7px;border-radius:9px;font-size:11.5px;font-weight:600;
   line-height:17px;white-space:nowrap;border:1px solid transparent;cursor:help}
