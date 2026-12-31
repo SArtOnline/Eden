@@ -3545,9 +3545,10 @@ function renderSeasonalDetail(code) {
       （${r.live.bars_done}/${r.live.bars_need} 根 K 线，没走完的年份不算进上面的统计）。
       ${r.actual ? `按抽签同一套阈值（±0.5 / ±1.5 / ±3%），今年这一段现在是 <b>${r.actual.label}</b>（${
     r.actual.done ? '窗口已走完' : '窗口没走完，进行中'}）${
-    r.hit && r.hit.dir === true ? '，历史签的方向兑现已兑现'
-      : r.hit && r.hit.dir === false ? '，和历史签的方向相反'
-        : ''}${r.hit && r.hit.same ? '，且与历史签同档' : ''}。` : ''}</div>` : ''}
+    r.hit && r.hit.dir === true ? '，历史签的方向兑现了'
+      : r.hit && r.hit.beat === true ? `，方向判定没过，但实际 ${r.actual.ret > 0 ? '+' : ''}${r.actual.ret}% 已经 ≥ 这个窗口的历史预测 ${r.avg_hold > 0 ? '+' : ''}${r.avg_hold}%，按「实际比预测更好也算命中」的口径算命中`
+        : r.hit && r.hit.all === false ? '，历史签的预判没兑现'
+          : ''}${r.hit && r.hit.same ? '，且与历史签同档' : ''}。` : ''}</div>` : ''}
     <div class="hint" style="margin-top:6px;color:#8b9bb4">${r.note || ''}</div>`;
 }
 
@@ -3577,17 +3578,22 @@ async function loadSeasonal() {
     const cnt = {};
     SEASONAL_ROWS.forEach((it) => { const k = it.ok ? it.sign.key : 'na'; cnt[k] = (cnt[k] || 0) + 1; });
     // 今年兑现：只统计历史签有方向、且今年这一段已有实际涨跌（窗口走完或已走若干根）的票
-    const judged = SEASONAL_ROWS.filter((it) => it.ok && it.hit && it.hit.dir !== null);
-    const hitN = judged.filter((it) => it.hit.dir).length;
+    // 命中口径（用户 2026-12-31 定）：方向对 或 实际收益 ≥ 历史预测值（这个窗口的历史均值）——「实际比预测更好」也算命中
+    const judged = SEASONAL_ROWS.filter((it) => it.ok && it.hit && it.hit.all !== null && it.hit.all !== undefined);
+    const hitN = judged.filter((it) => it.hit.all).length;
+    const dirN = judged.filter((it) => it.hit.dir).length;
+    const beatOnlyN = judged.filter((it) => it.hit.beat && !it.hit.dir).length;
     const sameN = judged.filter((it) => it.hit.same).length;
     const doneN = judged.filter((it) => it.actual && it.actual.done).length;
     const pctOf = (a, b) => (b ? `${a}/${b}（${(a / b * 100).toFixed(1)}%）` : '—');
     $('#seasonalSummary').innerHTML = SEASONAL_SIGNS.map(([k, label, tone]) =>
       `<div class="metric"><div class="k">${label}</div>
        <div class="v ${tone === 'up' ? 'up' : (tone === 'down' ? 'down' : '')}">${cnt[k] || 0}</div></div>`).join('')
-      + `<div class="metric big"><div class="k">今年兑现率（方向命中）</div>
+      + `<div class="metric big"><div class="k">今年兑现率（方向对 或 优于预测）</div>
          <div class="v ${judged.length ? (hitN / judged.length >= 0.5 ? 'up' : 'down') : ''}" style="font-size:15px"
-              title="历史签说偏多 → 今年这一段为正；说偏空 → 为负；中签 → |收益| &lt; 0.5%。分母＝历史签有方向且今年已有实际涨跌的票">${pctOf(hitN, judged.length)}</div></div>`
+              title="命中＝①方向对（历史偏多→今年为正；偏空→为负；中签→|收益|&lt;0.5%）或 ②实际收益 ≥ 历史预测值（这个窗口的历史均值），即「实际比预测更好」。分母＝历史签有方向且今年已有实际涨跌的票">
+           ${pctOf(hitN, judged.length)}</div>
+         <div class="muted" style="font-size:11px;line-height:1.5">方向对 ${dirN} 只 · 其中靠「优于预测」补上 ${beatOnlyN} 只</div></div>`
       + `<div class="metric big"><div class="k">今年同签命中</div>
          <div class="v" style="font-size:15px" title="今年这一段翻译出来的签，与历史签同档（同一把尺子量两次，最严）">${pctOf(sameN, judged.length)}</div></div>`
       + `<div class="metric"><div class="k">其中窗口已走完</div><div class="v">${doneN} 只</div></div>`
@@ -3619,7 +3625,8 @@ async function loadSeasonal() {
              <div style="white-space:nowrap">${signTag(a)}<span class="${cls(a.ret)}" style="margin-left:4px;font-size:12px">${a.ret > 0 ? '+' : ''}${a.ret}%</span></div>
              <div style="font-size:11px;white-space:nowrap" class="muted">${a.done ? '已走完' : `进行中 ${a.bars_done}/${a.bars_need}`}${
   hit.dir === true ? ' <span class="up">✓ 兑现</span>'
-    : hit.dir === false ? ` <span class="down">✗ ${it.sign.key === 'mid' ? '偏离' : '反了'}</span>` : ''}</div>
+    : hit.beat === true ? ` <span class="up" title="方向判定没过，但实际收益 ${a.ret > 0 ? '+' : ''}${a.ret}% ≥ 历史预测值 ${it.avg_hold > 0 ? '+' : ''}${it.avg_hold}%：实际比预测更好，算命中">✓ 优于预测</span>`
+      : hit.all === false ? ` <span class="down">✗ ${it.sign.key === 'mid' ? '偏离' : '反了'}</span>` : ''}</div>
            </div>`)
         : '<span class="muted">—</span>';
       return `<tr class="seasonal-row" data-code="${it.code}">

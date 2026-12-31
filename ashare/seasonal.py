@@ -155,14 +155,19 @@ def sign_of_actual(ret: float | None) -> dict | None:
     return {"key": "mid", "label": "中签", "tone": "muted", "rank": 4}
 
 
-def hit_of(hist: dict | None, actual: dict | None, ret: float | None) -> dict:
+def hit_of(hist: dict | None, actual: dict | None, ret: float | None,
+           avg_hold: float | None = None) -> dict:
     """历史签 vs 今年实际：算不算兑现。
 
     - `same`：历史签与实际签**同档**（同一把尺子量两次，最严格）
     - `dir` ：方向一致（上签类→今年这一段为正；下签类→为负；中签→|收益| < 0.5%）
+    - `beat`：**实际收益 ≥ 历史预测值**（那个窗口的历史均值）就算命中 —— 实际比预测更好，
+      哪怕方向判定没过（典型是中签：历史说"没方向"，今年却涨了 +3%，方向判定会判它"偏离"，
+      但拿着这笔的人实实在在赚到了，比历史均值好，不该记成判错）
+    - `all` ：`dir or beat`，界面上的「兑现率」用这一条（用户口径：更好也算命中）
     - 历史签是「样本不足」时不判，返回 None
     """
-    out = {"same": None, "dir": None}
+    out = {"same": None, "dir": None, "beat": None, "all": None}
     if not hist or not actual or hist.get("key") == "na" or ret is None:
         return out
     out["same"] = bool(hist.get("key") == actual.get("key"))
@@ -173,6 +178,12 @@ def hit_of(hist: dict | None, actual: dict | None, ret: float | None) -> dict:
         out["dir"] = bool(ret < 0)
     else:
         out["dir"] = bool(abs(float(ret)) < 0.5)
+    if avg_hold is not None:
+        # 预测值＝这个窗口的历史平均收益（sign_of 就是按均值分档的，所以均值即它的预测）
+        out["beat"] = bool(float(ret) >= float(avg_hold))
+        out["all"] = bool(out["dir"] or out["beat"])
+    else:
+        out["all"] = out["dir"]
     return out
 
 
@@ -261,7 +272,7 @@ def seasonal_stats(df: pd.DataFrame, month: int, day: int, x: int = 0, y: int = 
         act = sign_of_actual(live.get("so_far")) if (live and live.get("so_far") is not None) else None
         return {"ok": False, "live": live, "gap_skip": gap_skip,
                 "actual": act,
-                "hit": {"same": None, "dir": None},
+                "hit": {"same": None, "dir": None, "beat": None, "all": None},
                 "msg": (f"按「{month:02d}-{day:02d}」前 {x} 买 / 后 {y} 卖，在历史里没找到可用的完整窗口"
                         + (f"（{len(gap_skip)} 年因停牌/数据缺口被排除）" if gap_skip else ""))}
 
@@ -288,7 +299,7 @@ def seasonal_stats(df: pd.DataFrame, month: int, day: int, x: int = 0, y: int = 
     # 今年这一段至少要走过 1 根 K 线才谈得上"验证"：买入日就是最新交易日时收益必然是 0，
     # 那时给中签、判"反了"纯属噪声，一律标 pending 且不进命中统计。
     decisive = bool(live and (live.get("bars_done") or 0) >= 1)
-    hit = hit_of(sign, actual, live.get("so_far") if decisive else None)
+    hit = hit_of(sign, actual, live.get("so_far") if decisive else None, avg_hold)
     if actual:
         actual["pending"] = not decisive
 
