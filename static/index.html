@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>A股量化终端 · 分析 / 回测 / 选股</title>
-<link rel="stylesheet" href="/static/style.css?v=20261231b23">
+<link rel="stylesheet" href="/static/style.css?v=20261231b25">
 </head>
 <body>
 <header class="topbar">
@@ -637,9 +637,11 @@
     </div>
     <div class="toolbar" style="margin:0 0 8px;padding:0;background:transparent;border:none">
       <div class="field"><label>分组</label>
-        <select id="accGroup" style="width:238px">
-          <option value="year" selected>按年（当前月日，逐个年份）</option>
-          <option value="month">按月（1~12 月，同一个日）</option>
+        <select id="accGroup" style="width:300px">
+          <option value="stock_year" selected>按股票 × 年（每票一行，按准确率排）</option>
+          <option value="stock_month">按股票 × 月（每票一行，按准确率排）</option>
+          <option value="year">按年（跨股票汇总，逐年份）</option>
+          <option value="month">按月（跨股票汇总，1~12 月）</option>
         </select>
       </div>
       <div class="field"><label>前 x 天买入</label>
@@ -664,14 +666,16 @@
       再看这一条自己算不算兑现 —— 这样每条样本都有一条「事前可得」的签，不是拿同一批数据自己验自己。
       命中口径与上面的「今年兑现率」完全一致：<b>方向对 或 实际收益 ≥ 其余样本的均值</b>（实际比预测更好也算）。
       <b>按年</b>时锚点固定为当前月日、只换年份；<b>按月</b>时把 1~12 月都扫一遍（日不变，2 月 31 日这类夹到月末），
-      所以「按月」回答的是「这套签在几月最好用」。样本 &lt; 5 的分组标「样本薄」并沉底 —— 1/1 命中 = 100% 不能说明任何问题。
+      所以「按月」回答的是「这套签在几月最好用」。
+      <b>按股票 × 年 / × 月</b>是逐票看：行＝股票、列＝年份或月份，每格是该票在这一年（或这一月）里
+      12 个月的命中率，最右「整体准确率」就是排序依据 —— 点列头可以改按某一年 / 某一月排。
+      样本 &lt; 5 的分组标「样本薄」并沉底 —— 1/1 命中 = 100% 不能说明任何问题。
     </div>
     <div class="metrics" id="accSummary"></div>
-    <div class="table-wrap"><table id="accTable" class="tbl-compact"><thead><tr>
+    <div class="table-wrap"><table id="accTable" class="tbl-compact"><thead id="accHead"><tr>
       <th>分组</th><th>样本</th><th>准确率</th><th>方向对</th><th>优于预测</th><th>同签</th>
       <th>实际均值</th><th>实际中位</th><th>预测均值</th><th>最好</th><th>最差</th><th>备注</th>
-    </tr></thead><tbody></tbody></table></div>
-    <div id="accNote" class="hint" style="margin-top:6px;color:#8b9bb4"></div>
+    </tr></thead><tbody></tbody></table></div>    <div id="accNote" class="hint" style="margin-top:6px;color:#8b9bb4"></div>
 
     <div style="border-top:1px solid #1e2a3a;margin:16px 0 10px"></div>
     <div class="card-head" style="font-size:13.5px">🎲 自动抽 · 未来 N 天里哪天买、持多久最"好运"
@@ -933,7 +937,7 @@
 
 <div id="toast" class="toast hidden"></div>
 <script src="/static/echarts.min.js"></script>
-<script src="/static/app.js?v=20261231b23"></script>
+<script src="/static/app.js?v=20261231b25"></script>
 </body>
 </html>
 

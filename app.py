@@ -1295,7 +1295,13 @@ def api_seasonal_accuracy():
         x, y = 0, 3
     if x + y < 1:
         return jsonify({"ok": False, "buckets": [], "error": "x 和 y 不能同时为 0"}), 200
-    group = "month" if (request.args.get("group") or "").lower().startswith("m") else "year"
+    g = (request.args.get("group") or "").lower()
+    if g in ("stock_year", "stock_month"):
+        group = g
+    elif g.startswith("m"):
+        group = "month"
+    else:
+        group = "year"
     try:
         min_n = max(3, min(int(request.args.get("min_n") or 3), 10))
     except ValueError:
@@ -1330,6 +1336,10 @@ def api_seasonal_accuracy():
         r = sea.accuracy_scan(frames, x, y, day, months, group, min_n=min_n)
     except Exception as e:  # noqa: BLE001
         return jsonify({"ok": False, "buckets": [], "error": f"算不了：{str(e)[:120]}"}), 200
+    # 矩阵模式（按股票 × 年 / 月）要带上票名，前端只渲染不查表
+    if r.get("rows"):
+        for it in r["rows"]:
+            it["name"] = clean_name(name_of(it["code"]) or it["code"])
     r.update({"md": f"{month:02d}-{day:02d}", "codes": len(frames),
               "data_last": Counter(last_dates).most_common(1)[0][0] if last_dates else None,
               "today": today.strftime("%Y-%m-%d"), "clock": today.strftime("%H:%M")})

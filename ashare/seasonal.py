@@ -572,8 +572,17 @@ def accuracy_scan(frames: dict, x: int, y: int, day: int, months: list[int] | No
     """留一验证：每只票每个月日分组内部做 leave-one-out，判每条样本是否兑现。
 
     命中口径与页面上的「今年兑现率」完全一致：`hit["all"]` = 方向对 或 实际 ≥ 其余样本的均值。
-    分组：group='year' → 按年份（months 只用当前 md 的月）；group='month' → 按月份（扫 1~12 月）。
+    分组：
+    - `year`        → 按年份（months 只用当前 md 的月）跨股票汇总
+    - `month`       → 按月份（扫 1~12 月）跨股票汇总
+    - `stock_year`  → **按股票 × 年份** 矩阵（强制扫 1~12 月，每格 n ≤ 12），行=票、列=年
+    - `stock_month` → **按股票 × 月份** 矩阵（强制扫 1~12 月，每格 n ≤ 年数），行=票、列=月
     """
+    group = str(group or "year").lower()
+    axis = None                     # 矩阵模式下的列维度：year / month
+    if group.startswith("stock"):
+        axis = "month" if group.endswith("month") else "year"
+        months = list(range(1, 13))  # 矩阵要把 12 个月都扫一遍，否则每格只有 1 条
     months = [int(m) for m in (months or range(1, 13))]
     months = [m for m in months if 1 <= m <= 12]
     judged: list[dict] = []
@@ -643,6 +652,44 @@ def accuracy_scan(frames: dict, x: int, y: int, day: int, months: list[int] | No
     tot = _agg(judged)
     if tot:
         tot["rate"] = round(tot["hit"] / tot["n"] * 100, 1)
+
+    if axis:
+        # ---- 按股票 × 年 / 月 的矩阵：行＝票，列＝年份或月份，右侧给该票的整体准确率
+        cols: list = sorted({(r["year"] if axis == "year" else r["month"]) for r in judged})
+        per_code: dict = {}
+        for r in judged:
+            per_code.setdefault(r["code"], []).append(r)
+        rows: list[dict] = []
+        for code in per_code:
+            rs = per_code[code]
+            t = _agg(rs)
+            if not t:
+                continue
+            t["rate"] = round(t["hit"] / t["n"] * 100, 1)
+            # 该票在"每个格子"里的表现：按年看每年 12 个月，按月看每月跨年
+            buckets_rs: dict = {}
+            for r in rs:
+                buckets_rs.setdefault(r["year"] if axis == "year" else r["month"], []).append(r)
+            cells = {}
+            for k, sub in buckets_rs.items():
+                a = _agg(sub)
+                if a:
+                    a["rate"] = round(a["hit"] / a["n"] * 100, 1)
+                    cells[str(k)] = a
+            rows.append({"code": code, "total": t, "cells": cells})
+        # 默认就按「该票整体准确率」降序排 —— 这就是「按股票准确率最好排序」
+        rows.sort(key=lambda r: (-r["total"]["rate"], -r["total"]["n"]))
+        return {"ok": bool(judged), "group": group, "axis": axis,
+                "cols": [str(c) for c in cols], "rows": rows, "total": tot,
+                "x": x, "y": y, "day": day, "months": months, "skipped": thin,
+                "note": (f"留一验证：每只票在同一月日内部做 leave-one-out（用除它以外的 "
+                         f"{min_n}+ 年样本算签，再看这一年的实际收益算不算兑现）。"
+                         f"矩阵是<b>行＝股票、列＝{'年份' if axis == 'year' else '月份'}</b>，"
+                         f"每格是该票在这一{'年' if axis == 'year' else '月'}里所有月份（1~12 月）"
+                         f"样本的准确率，最右是这只票的整体准确率，默认按它降序 —— 一行看完就知道"
+                         f"「这只票的签在哪个{'年份' if axis == 'year' else '月份'}靠谱、整体靠不靠谱」。"
+                         f"命中＝方向对 或 实际 ≥ 其余样本的均值（与「今年兑现率」同一口径）。"
+                         f"每格样本 &lt; 5 的格子标「薄」，整体 &lt; 5 条的票也照排但在最后一列注明。")}
     return {"ok": bool(judged), "group": ("year" if group == "year" else "month"),
             "x": x, "y": y, "day": day, "months": months,
             "buckets": out, "total": tot, "skipped": thin,
