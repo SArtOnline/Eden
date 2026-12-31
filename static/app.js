@@ -3804,23 +3804,23 @@ function accCell(a) {
 function renderAccMatrix() {
   const m = ACC_MATRIX;
   const axis = m.axis;
-  const cols = m.cols;
+  const cols = m.cols.slice().reverse();   // 最新时间靠前，历史靠后
   const val = (r, c) => (r.cells[c] ? r.cells[c].rate : -999);
   const rows = m.rows.slice().sort((a, b) => {
     if (ACC_COL != null) return (val(b, ACC_COL) - val(a, ACC_COL)) || (b.total.rate - a.total.rate);
     return (b.total.rate - a.total.rate) || (b.total.n - a.total.n);
   });
   $('#accHead').innerHTML = `<tr>
-    <th style="text-align:left">股票</th>
-    <th title="这只票在全部格子里的整体命中率（排序依据）">整体准确率</th>
+    <th class="acc-fix1">股票</th>
+    <th class="acc-fix2" title="这只票在全部格子里的整体命中率（排序依据）">整体准确率</th>
     <th>样本</th>
     <th title="这只票所有窗口的实际收益均值 —— 准确率高但均值为负＝「没判错但也没赚」">实际均值</th>
     ${cols.map((c) => `<th style="text-align:center;cursor:pointer" data-col="${c}"
       title="点一下按这一${axis === 'year' ? '年' : '月'}的准确率排序">${axis === 'year' ? c : `${c} 月`}${ACC_COL === c ? ' ⇣' : ''}</th>`).join('')}
     <th>备注</th></tr>`;
   $('#accTable tbody').innerHTML = rows.map((r) => `<tr>
-    <td style="text-align:left"><span class="muted" style="font-size:11px">${r.code}</span> ${r.name || ''}</td>
-    <td style="text-align:center"><b class="${r.total.rate >= 50 ? 'up' : 'down'}">${r.total.rate}%</b></td>
+    <td class="acc-fix1" title="${r.code} ${r.name || ''}"><span class="muted" style="font-size:11px">${r.code}</span> ${r.name || ''}</td>
+    <td class="acc-fix2" style="text-align:center"><b class="${r.total.rate >= 50 ? 'up' : 'down'}">${r.total.rate}%</b></td>
     <td style="text-align:center">${r.total.n}</td>
     <td class="${cls(r.total.avg_ret)}">${r.total.avg_ret > 0 ? '+' : ''}${r.total.avg_ret}%</td>
     ${cols.map((c) => accCell(r.cells[c])).join('')}
