@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>A股量化终端 · 分析 / 回测 / 选股</title>
-<link rel="stylesheet" href="/static/style.css?v=20261228b19">
+<link rel="stylesheet" href="/static/style.css?v=20261229b20">
 </head>
 <body>
 <header class="topbar">
@@ -624,7 +624,9 @@
     <div class="metrics" id="seasonalSummary"></div>
     <div class="table-wrap"><table id="seasonalTable" class="sortable tbl-compact"><thead><tr>
       <th>代码</th><th>名称</th><th>签</th><th>样本(年)</th><th>买→锚</th><th>锚→卖</th>
-      <th>持有收益均值</th><th>赚钱年数</th><th>中位数</th><th>今年这段</th><th>依据</th>
+      <th>持有收益均值</th><th>赚钱年数</th><th>中位数</th><th>今年这段</th>
+      <th title="用今年这一段实际涨跌、按抽签同一套阈值（±0.5 / ±1.5 / ±3%）翻译成签，再看和左边的历史签对不对得上：✓ 方向兑现 / ✗ 反了">今年实际签</th>
+      <th>依据</th>
     </tr></thead><tbody></tbody></table></div>
     <div id="seasonalDetail"></div>
 
@@ -888,7 +890,7 @@
 
 <div id="toast" class="toast hidden"></div>
 <script src="/static/echarts.min.js"></script>
-<script src="/static/app.js?v=20261228b19"></script>
+<script src="/static/app.js?v=20261229b20"></script>
 </body>
 </html>
 

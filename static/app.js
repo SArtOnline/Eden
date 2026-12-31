@@ -3542,7 +3542,12 @@ function renderSeasonalDetail(code) {
       （买入收盘 ${r.live.buy_close == null ? '—' : r.live.buy_close}）
       ${r.live.sell_date ? `，卖出日 ${r.live.sell_date}` : '，卖出日还没到'}；
       这笔持仓已走 ${r.live.so_far == null ? '—' : (r.live.so_far > 0 ? '+' : '') + r.live.so_far + '%'}
-      （${r.live.bars_done}/${r.live.bars_need} 根 K 线，没走完的年份不算进上面的统计）。</div>` : ''}
+      （${r.live.bars_done}/${r.live.bars_need} 根 K 线，没走完的年份不算进上面的统计）。
+      ${r.actual ? `按抽签同一套阈值（±0.5 / ±1.5 / ±3%），今年这一段现在是 <b>${r.actual.label}</b>（${
+    r.actual.done ? '窗口已走完' : '窗口没走完，进行中'}）${
+    r.hit && r.hit.dir === true ? '，历史签的方向兑现已兑现'
+      : r.hit && r.hit.dir === false ? '，和历史签的方向相反'
+        : ''}${r.hit && r.hit.same ? '，且与历史签同档' : ''}。` : ''}</div>` : ''}
     <div class="hint" style="margin-top:6px;color:#8b9bb4">${r.note || ''}</div>`;
 }
 
@@ -3571,25 +3576,52 @@ async function loadSeasonal() {
 
     const cnt = {};
     SEASONAL_ROWS.forEach((it) => { const k = it.ok ? it.sign.key : 'na'; cnt[k] = (cnt[k] || 0) + 1; });
+    // 今年兑现：只统计历史签有方向、且今年这一段已有实际涨跌（窗口走完或已走若干根）的票
+    const judged = SEASONAL_ROWS.filter((it) => it.ok && it.hit && it.hit.dir !== null);
+    const hitN = judged.filter((it) => it.hit.dir).length;
+    const sameN = judged.filter((it) => it.hit.same).length;
+    const doneN = judged.filter((it) => it.actual && it.actual.done).length;
+    const pctOf = (a, b) => (b ? `${a}/${b}（${(a / b * 100).toFixed(1)}%）` : '—');
     $('#seasonalSummary').innerHTML = SEASONAL_SIGNS.map(([k, label, tone]) =>
       `<div class="metric"><div class="k">${label}</div>
        <div class="v ${tone === 'up' ? 'up' : (tone === 'down' ? 'down' : '')}">${cnt[k] || 0}</div></div>`).join('')
+      + `<div class="metric big"><div class="k">今年兑现率（方向命中）</div>
+         <div class="v ${judged.length ? (hitN / judged.length >= 0.5 ? 'up' : 'down') : ''}" style="font-size:15px"
+              title="历史签说偏多 → 今年这一段为正；说偏空 → 为负；中签 → |收益| &lt; 0.5%。分母＝历史签有方向且今年已有实际涨跌的票">${pctOf(hitN, judged.length)}</div></div>`
+      + `<div class="metric big"><div class="k">今年同签命中</div>
+         <div class="v" style="font-size:15px" title="今年这一段翻译出来的签，与历史签同档（同一把尺子量两次，最严）">${pctOf(sameN, judged.length)}</div></div>`
+      + `<div class="metric"><div class="k">其中窗口已走完</div><div class="v">${doneN} 只</div></div>`
       + `<div class="metric big"><div class="k">口径提醒</div>
-         <div class="v" style="font-size:11.5px;font-weight:400;line-height:1.5">只统计卖出日已走完的年份；当年单列。历史频率 ≠ 预测，样本 &lt; 5 年基本说明不了什么。</div></div>`;
+         <div class="v" style="font-size:11.5px;font-weight:400;line-height:1.5">${judged.length
+    ? `今年这一段里 ${doneN} 只已走完整个窗口、${judged.length - doneN} 只只走了一部分（进行中的签会随行情变）。签只统计卖出日已走完的年份；当年单列。历史频率 ≠ 预测。`
+    : '今年这个窗口还没走出任何一根 K 线（买入日就是最新交易日），谈不上验证 —— 把「按哪个月日」填成已经走完 y 个交易日的日期（比如上个交易周），再点「算一下」就能看到今年的实际签与命中率。'}</div></div>`;
 
     $('#seasonalTable tbody').innerHTML = SEASONAL_ROWS.map((it) => {
       if (!it.ok) {
         return `<tr><td class="code-cell" data-code="${it.code}" data-name="${it.name}">${it.code}</td>
-          <td>${it.name}</td><td colspan="9" style="color:#8b9bb4">${it.msg || '算不了'}</td></tr>`;
+          <td>${it.name}</td><td colspan="10" style="color:#8b9bb4">${it.msg || '算不了'}</td></tr>`;
       }
       const live = it.live && it.live.so_far != null
         ? (it.live.bars_done === 0
           ? `<span class="muted">买入日 ${it.live.buy_date}，${it.live.bars_need} 根未走</span>`
           : `<span class="${cls(it.live.so_far)}">${it.live.so_far > 0 ? '+' : ''}${it.live.so_far}%</span>
              <span class="muted" style="font-size:11px">（${it.live.bars_done}/${it.live.bars_need}${
-  it.live.bars_done >= it.live.bars_need ? '，今日未收盘则为盘中价' : ''}）</span>`)
+  !it.live.done && it.live.bars_done >= it.live.bars_need ? '，今日未收盘则为盘中价' : ''}）</span>`)
         : '<span class="muted">—</span>';
       const why = [it.sign.advice, it.sign.warn].filter(Boolean).join(' ').replace(/</g, '&lt;');
+      const a = it.actual, hit = it.hit || {};
+      const actCell = a
+        ? (a.pending
+          ? `<div title="买入日 ${a.buy_date} 就是最新交易日，这一段还没有任何涨跌（0/${a.bars_need} 根），谈不上验证">
+               <span class="muted">未开走</span>
+               <div class="muted" style="font-size:11px">买入 ${a.buy_date}</div></div>`
+          : `<div style="min-width:104px;line-height:1.45" title="历史签 ${it.sign.label} / 今年这一段 ${a.ret > 0 ? '+' : ''}${a.ret}%（${a.done ? '窗口已走完' : '进行中 ' + a.bars_done + '/' + a.bars_need}）→ 实际签 ${a.label}">
+             <div style="white-space:nowrap">${signTag(a)}<span class="${cls(a.ret)}" style="margin-left:4px;font-size:12px">${a.ret > 0 ? '+' : ''}${a.ret}%</span></div>
+             <div style="font-size:11px;white-space:nowrap" class="muted">${a.done ? '已走完' : `进行中 ${a.bars_done}/${a.bars_need}`}${
+  hit.dir === true ? ' <span class="up">✓ 兑现</span>'
+    : hit.dir === false ? ` <span class="down">✗ ${it.sign.key === 'mid' ? '偏离' : '反了'}</span>` : ''}</div>
+           </div>`)
+        : '<span class="muted">—</span>';
       return `<tr class="seasonal-row" data-code="${it.code}">
         <td class="code-cell" data-code="${it.code}" data-name="${it.name}">${it.code}</td>
         <td>${it.name}</td>
@@ -3601,6 +3633,7 @@ async function loadSeasonal() {
         <td>${it.win_rate}%<span class="muted" style="font-size:11px"> ${it.up_years}赚/${it.down_years}亏</span></td>
         <td>${signPct(it.median_hold)}</td>
         <td>${live}</td>
+        <td>${actCell}</td>
         <td style="font-size:11.5px;color:#a8b5c7;line-height:1.5;max-width:330px">${why}</td>
       </tr>`;
     }).join('');

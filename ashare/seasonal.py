@@ -121,6 +121,61 @@ def sign_of(n: int, avg_hold: float | None, win_rate: float | None) -> dict:
     return s
 
 
+def sign_of_actual(ret: float | None) -> dict | None:
+    """把「今年这一次的实际收益」按同一套阈值翻译成签。
+
+    单次样本的胜率只能是 0% 或 100%，所以 `sign_of` 那两条（胜率 + 均值）退化成
+    「只看这一次的收益落在哪一档」——阈值与 sign_of 完全一致，不另立标准：
+
+    | 签     | 今年这一段收益 |
+    |--------|---------------|
+    | 上上签 | ≥ +3%          |
+    | 上签   | ≥ +1.5%        |
+    | 小吉   | ≥ +0.5%        |
+    | 中签   | −0.5% ~ +0.5%  |
+    | 小凶   | ≤ −0.5%        |
+    | 下签   | ≤ −1.5%        |
+    | 下下签 | ≤ −3%          |
+    """
+    if ret is None:
+        return None
+    r = float(ret)
+    if r >= 3:
+        return {"key": "ss", "label": "上上签", "tone": "up", "rank": 7}
+    if r >= 1.5:
+        return {"key": "s", "label": "上签", "tone": "up", "rank": 6}
+    if r >= 0.5:
+        return {"key": "sj", "label": "小吉", "tone": "up", "rank": 5}
+    if r <= -3:
+        return {"key": "xx", "label": "下下签", "tone": "down", "rank": 1}
+    if r <= -1.5:
+        return {"key": "x", "label": "下签", "tone": "down", "rank": 2}
+    if r <= -0.5:
+        return {"key": "xj", "label": "小凶", "tone": "down", "rank": 3}
+    return {"key": "mid", "label": "中签", "tone": "muted", "rank": 4}
+
+
+def hit_of(hist: dict | None, actual: dict | None, ret: float | None) -> dict:
+    """历史签 vs 今年实际：算不算兑现。
+
+    - `same`：历史签与实际签**同档**（同一把尺子量两次，最严格）
+    - `dir` ：方向一致（上签类→今年这一段为正；下签类→为负；中签→|收益| < 0.5%）
+    - 历史签是「样本不足」时不判，返回 None
+    """
+    out = {"same": None, "dir": None}
+    if not hist or not actual or hist.get("key") == "na" or ret is None:
+        return out
+    out["same"] = bool(hist.get("key") == actual.get("key"))
+    tone = hist.get("tone")
+    if tone == "up":
+        out["dir"] = bool(ret > 0)
+    elif tone == "down":
+        out["dir"] = bool(ret < 0)
+    else:
+        out["dir"] = bool(abs(float(ret)) < 0.5)
+    return out
+
+
 def seasonal_stats(df: pd.DataFrame, month: int, day: int, x: int = 0, y: int = 3,
                    tol_days: int = 7, this_year: int | None = None,
                    live_close: float | None = None, max_bar_gap: int = 12) -> dict:
@@ -163,13 +218,22 @@ def seasonal_stats(df: pd.DataFrame, month: int, day: int, x: int = 0, y: int = 
                 continue
             base = float(close[b]) if pd.notna(close[b]) else None
             last = len(df) - 1
-            done = (float(close[last]) if live_close is None else float(live_close))
+            done = s < len(df)          # 卖出日已经在数据里 = 这段窗口走完了
+            if base and done and pd.notna(close[s]):
+                ret_now = round(_pct(float(close[s]), base), 2)
+            else:
+                done = False
+                done_close = (float(close[last]) if live_close is None else float(live_close))
+                ret_now = round(_pct(done_close, base), 2) if base else None
             live = {"year": yr, "anchor": dates[i],
                     "buy_date": dates[b],
-                    "sell_date": dates[s] if s < len(df) else None,
+                    "sell_date": dates[s] if done else None,
                     "buy_close": round(base, 3) if base else None,
-                    "so_far": round(_pct(done, base), 2) if (base and done) else None,
-                    "bars_done": last - b, "bars_need": span}
+                    "so_far": ret_now,
+                    "done": bool(done),
+                    "hold": ret_now if done else None,
+                    "bars_done": (s - b) if done else (last - b),
+                    "bars_need": span}
             continue
 
         if b < 0 or s >= len(df):
@@ -194,7 +258,10 @@ def seasonal_stats(df: pd.DataFrame, month: int, day: int, x: int = 0, y: int = 
                      "hold": round(_pct(c2, c0), 2)})
 
     if not rows:
+        act = sign_of_actual(live.get("so_far")) if (live and live.get("so_far") is not None) else None
         return {"ok": False, "live": live, "gap_skip": gap_skip,
+                "actual": act,
+                "hit": {"same": None, "dir": None},
                 "msg": (f"按「{month:02d}-{day:02d}」前 {x} 买 / 后 {y} 卖，在历史里没找到可用的完整窗口"
                         + (f"（{len(gap_skip)} 年因停牌/数据缺口被排除）" if gap_skip else ""))}
 
@@ -210,6 +277,21 @@ def seasonal_stats(df: pd.DataFrame, month: int, day: int, x: int = 0, y: int = 
     srt = sorted(holds)
     median = srt[n // 2] if n % 2 else (srt[n // 2 - 1] + srt[n // 2]) / 2
 
+    sign = sign_of(n, avg_hold, wr)
+    actual = None
+    if live and live.get("so_far") is not None:
+        actual = sign_of_actual(live["so_far"])
+        if actual:
+            actual.update({"ret": live["so_far"], "done": bool(live.get("done")),
+                           "bars_done": live.get("bars_done"), "bars_need": live.get("bars_need"),
+                           "buy_date": live.get("buy_date"), "sell_date": live.get("sell_date")})
+    # 今年这一段至少要走过 1 根 K 线才谈得上"验证"：买入日就是最新交易日时收益必然是 0，
+    # 那时给中签、判"反了"纯属噪声，一律标 pending 且不进命中统计。
+    decisive = bool(live and (live.get("bars_done") or 0) >= 1)
+    hit = hit_of(sign, actual, live.get("so_far") if decisive else None)
+    if actual:
+        actual["pending"] = not decisive
+
     return {
         "ok": True,
         "month": month, "day": day, "x": x, "y": y,
@@ -221,8 +303,10 @@ def seasonal_stats(df: pd.DataFrame, month: int, day: int, x: int = 0, y: int = 
         "median_hold": round(median, 2),
         "best": best, "worst": worst,
         "rows": rows,
-        "sign": sign_of(n, avg_hold, wr),
+        "sign": sign,
         "live": live,
+        "actual": actual,
+        "hit": hit,
         "gap_skip": gap_skip, "short_skip": short_skip,
         "max_bar_gap": max_bar_gap,
         "note": ("口径：每年取最接近该月日的交易日做锚点，" +
