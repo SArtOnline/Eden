@@ -3795,6 +3795,18 @@ function accSortKey(mode) {
 
 function accCell(a) {
   if (!a) return '<td class="muted" style="text-align:center">—</td>';
+  // 只有一条样本（按股票 × 年：该年那一次抽签）→ 直接给 ✓ / ✓优于预测 / ✗
+  if (a.one) {
+    const o = a.one;
+    const ret = `${o.hold > 0 ? '+' : ''}${o.hold}%`;
+    const pred = `${o.pred > 0 ? '+' : ''}${o.pred}%`;
+    if (!o.hit) {
+      return `<td style="text-align:center" title="${o.year}-${String(o.month).padStart(2, '0')} · 历史签 ${o.sign}（预测 ${pred}）→ 实际签 ${o.actual}（${ret}）· 没兑现">
+        <span class="down" style="font-weight:700">✗</span></td>`;
+    }
+    return `<td style="text-align:center" title="${o.year}-${String(o.month).padStart(2, '0')} · 历史签 ${o.sign}（预测 ${pred}）→ 实际签 ${o.actual}（${ret}）· ${o.dir ? '方向对' : '没说对方向，但实际比预测好'}">
+      <span class="${o.dir ? 'up' : ''}" style="font-weight:700;${o.dir ? '' : 'color:#e0b34d'}">✓</span></td>`;
+  }
   const tone = a.rate >= 60 ? 'up' : (a.rate <= 40 ? 'down' : '');
   return `<td style="text-align:center" title="${a.hit}/${a.n} 命中 · 实际均值 ${a.avg_ret > 0 ? '+' : ''}${a.avg_ret}%">
     <span class="${tone}" style="font-weight:600">${a.rate}%</span>
@@ -3806,9 +3818,12 @@ function renderAccMatrix() {
   const axis = m.axis;
   const cols = m.cols.slice().reverse();   // 最新时间靠前，历史靠后
   const val = (r, c) => (r.cells[c] ? r.cells[c].rate : -999);
+  const thin = (r) => Number(r.total.n < 5);      // 样本 < 5 的票沉底：1/1 = 100% 说明不了什么
   const rows = m.rows.slice().sort((a, b) => {
-    if (ACC_COL != null) return (val(b, ACC_COL) - val(a, ACC_COL)) || (b.total.rate - a.total.rate);
-    return (b.total.rate - a.total.rate) || (b.total.n - a.total.n);
+    if (ACC_COL != null) {
+      return (thin(a) - thin(b)) || (val(b, ACC_COL) - val(a, ACC_COL)) || (b.total.rate - a.total.rate);
+    }
+    return (thin(a) - thin(b)) || (b.total.rate - a.total.rate) || (b.total.n - a.total.n);
   });
   $('#accHead').innerHTML = `<tr>
     <th class="acc-fix1">股票</th>
@@ -3883,10 +3898,13 @@ function renderAccSummary() {
     picks = (best ? met(`最准：${best.label}`, `${best.rate}%<span class="muted" style="font-size:11px"> ${best.n} 条 · 均值 ${best.avg_ret > 0 ? '+' : ''}${best.avg_ret}%</span>`, 'up') : '')
       + (worst ? met(`最不准：${worst.label}`, `${worst.rate}%<span class="muted" style="font-size:11px"> ${worst.n} 条 · 均值 ${worst.avg_ret > 0 ? '+' : ''}${worst.avg_ret}%</span>`, 'down') : '');
   }
+  const sampleLabel = ACC_MATRIX && ACC_MATRIX.axis === 'year'
+    ? '判定的样本（票 × 年，每年一次抽签）'
+    : (ACC_MATRIX ? '判定的样本（票 × 月 × 年）' : '判定的样本（票 × 年 × 月）');
   box.innerHTML = [
-    met('判定的样本（票×年×月）', t.n),
+    met(sampleLabel, t.n),
     met('总准确率', `${t.rate}%`, t.rate >= 50 ? 'up' : 'down',
-      '命中＝方向对 或 实际 ≥ 其余样本的均值（实际比预测更好也算）'),
+      '命中＝方向对 或 实际 ≥ 历史均值（实际比预测更好也算）'),
     met('方向对 / 优于预测', `${t.dir} / ${t.beat_only}`),
     met('同签命中', `${t.same}（${t.n ? (t.same / t.n * 100).toFixed(1) : 0}%）`),
     met('实际均值 / 中位', `${t.avg_ret > 0 ? '+' : ''}${t.avg_ret}% / ${t.median_ret > 0 ? '+' : ''}${t.median_ret}%`),

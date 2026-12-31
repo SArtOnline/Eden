@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>A股量化终端 · 分析 / 回测 / 选股</title>
-<link rel="stylesheet" href="/static/style.css?v=20261231b26">
+<link rel="stylesheet" href="/static/style.css?v=20261231b29">
 </head>
 <body>
 <header class="topbar">
@@ -662,14 +662,15 @@
       </div>
     </div>
     <div class="hint" id="accHint" style="margin:-2px 0 10px">
-      <b>留一验证（leave-one-out）</b>：对每一条样本（某只票、某年某月的窗口），用<b>除了它以外</b>的同票同月日样本算签，
-      再看这一条自己算不算兑现 —— 这样每条样本都有一条「事前可得」的签，不是拿同一批数据自己验自己。
-      命中口径与上面的「今年兑现率」完全一致：<b>方向对 或 实际收益 ≥ 其余样本的均值</b>（实际比预测更好也算）。
-      <b>按年</b>时锚点固定为当前月日、只换年份；<b>按月</b>时把 1~12 月都扫一遍（日不变，2 月 31 日这类夹到月末），
-      所以「按月」回答的是「这套签在几月最好用」。
-      <b>按股票 × 年 / × 月</b>是逐票看：行＝股票、列＝年份或月份，每格是该票在这一年（或这一月）里
-      12 个月的命中率，最右「整体准确率」就是排序依据 —— 点列头可以改按某一年 / 某一月排。
-      样本 &lt; 5 的分组标「样本薄」并沉底 —— 1/1 命中 = 100% 不能说明任何问题。
+      <b>口径＝抽签规格对账</b>：对每一条样本（某只票、某一年的那一次抽签），历史签只用
+      <b>该年之前</b>的同票同月日样本算（n / 均值 / 胜率），再拿<b>当年实际签</b>跟它对账 ——
+      既不含当年、也不看未来，和自选股抽签卡里「今年实际签 / 兑现率」是同一把尺子。
+      命中＝<b>方向对 或 实际收益 ≥ 历史均值</b>（实际比预测更好也算）。
+      <b>按年</b>固定当前月日、只换年份；<b>按月</b>把 1~12 月都扫一遍（日不变，2 月 31 日这类夹到月末）。
+      <b>按股票 × 年</b>：每格就是该年那一次抽签，<span class="up">✓</span> 兑现 /
+      <span style="color:#e0b34d">✓</span> 方向没对但比预测好 / <span class="down">✗</span> 没兑现，鼠标悬停看历史签、实际签和收益；
+      <b>按股票 × 月</b>：每格是该票这一月跨年的命中率。最右「整体准确率」是排序依据，点列头可改按某一年 / 某一月排。
+      最早的几年因为「之前没有足够历史」判不了，显示 — 。
     </div>
     <div class="metrics" id="accSummary"></div>
     <div class="table-wrap"><table id="accTable" class="tbl-compact"><thead id="accHead"><tr>
@@ -937,7 +938,7 @@
 
 <div id="toast" class="toast hidden"></div>
 <script src="/static/echarts.min.js"></script>
-<script src="/static/app.js?v=20261231b26"></script>
+<script src="/static/app.js?v=20261231b29"></script>
 </body>
 </html>
 

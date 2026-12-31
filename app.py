@@ -1331,7 +1331,7 @@ def api_seasonal_accuracy():
     if not frames:
         return jsonify({"ok": False, "buckets": [], "error": "本地没有这些票的缓存，先去行情页补一次数据"}), 200
 
-    months = [month] if group == "year" else list(range(1, 13))
+    months = list(range(1, 13)) if group == "month" else [month]
     try:
         r = sea.accuracy_scan(frames, x, y, day, months, group, min_n=min_n)
     except Exception as e:  # noqa: BLE001

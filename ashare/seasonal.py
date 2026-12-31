@@ -569,24 +569,27 @@ def md_samples(df: pd.DataFrame, x: int, y: int, anchors: dict[int, int],
 def accuracy_scan(frames: dict, x: int, y: int, day: int, months: list[int] | None = None,
                   group: str = "year", min_n: int = 3, tol_days: int = 7,
                   max_bar_gap: int = 12) -> dict:
-    """留一验证：每只票每个月日分组内部做 leave-one-out，判每条样本是否兑现。
+    """按抽签规格对账：每条样本的签只用**该年之前**的同票同月样本算（walk-forward，不看未来、不含当年），
+    再与当年实际签对账。
 
-    命中口径与页面上的「今年兑现率」完全一致：`hit["all"]` = 方向对 或 实际 ≥ 其余样本的均值。
+    命中口径与页面上的「今年实际签 / 兑现率」完全一致：`hit["all"]` = 方向对 或 实际 ≥ 历史均值。
     分组：
     - `year`        → 按年份（months 只用当前 md 的月）跨股票汇总
     - `month`       → 按月份（扫 1~12 月）跨股票汇总
-    - `stock_year`  → **按股票 × 年份** 矩阵（强制扫 1~12 月，每格 n ≤ 12），行=票、列=年
-    - `stock_month` → **按股票 × 月份** 矩阵（强制扫 1~12 月，每格 n ≤ 年数），行=票、列=月
+    - `stock_year`  → **按股票 × 年份** 矩阵：只扫抽签规格那一个月，每格 = 该年那一次抽签是否兑现（n=1）
+    - `stock_month` → **按股票 × 月份** 矩阵：扫 1~12 月，每格 = 该票该月跨年的命中率
     """
     group = str(group or "year").lower()
     axis = None                     # 矩阵模式下的列维度：year / month
     if group.startswith("stock"):
         axis = "month" if group.endswith("month") else "year"
-        months = list(range(1, 13))  # 矩阵要把 12 个月都扫一遍，否则每格只有 1 条
+        if axis == "month":
+            months = list(range(1, 13))  # 「这票这个月准不准」必须把 12 个月都扫一遍
+        # stock_year 保持调用方传进来的「抽签规格那个月」：每格就是那一年那一次抽签
     months = [int(m) for m in (months or range(1, 13))]
     months = [m for m in months if 1 <= m <= 12]
     judged: list[dict] = []
-    thin = 0          # 样本不够（留一后不足 3 年）而无法判定的条目数
+    thin = 0          # 样本不够（该年之前不足 3 年）而无法判定的条目数
     for code, df in frames.items():
         if df is None or len(df) < x + y + 6:
             continue
@@ -596,15 +599,14 @@ def accuracy_scan(frames: dict, x: int, y: int, day: int, months: list[int] | No
             arr = md_samples(d, x, y, anc.get(m, {}), max_bar_gap)
             if len(arr) < 2:
                 continue
-            holds = [a["hold"] for a in arr]
             for k, a in enumerate(arr):
-                others = holds[:k] + holds[k + 1:]
-                n = len(others)
+                past = [b["hold"] for b in arr[:k]]   # 只用更早年份：历史签不含当年、也不看未来
+                n = len(past)
                 if n < min_n:
                     thin += 1
                     continue
-                avg = sum(others) / n
-                wr = sum(1 for v in others if v > 0) / n
+                avg = sum(past) / n
+                wr = sum(1 for v in past if v > 0) / n
                 hist = sign_of(n, avg, wr)
                 if hist.get("key") == "na":
                     thin += 1
@@ -624,16 +626,28 @@ def accuracy_scan(frames: dict, x: int, y: int, day: int, months: list[int] | No
         med = srt[n // 2] if n % 2 else (srt[n // 2 - 1] + srt[n // 2]) / 2
         bi = max(rows, key=lambda r: r["hold"])
         wi = min(rows, key=lambda r: r["hold"])
-        return {"n": n,
-                "hit": sum(1 for r in rows if r["hit"]["all"]),
-                "dir": sum(1 for r in rows if r["hit"]["dir"]),
-                "beat_only": sum(1 for r in rows if r["hit"]["beat"] and not r["hit"]["dir"]),
-                "same": sum(1 for r in rows if r["hit"]["same"]),
-                "avg_ret": round(sum(hs) / n, 2),
-                "median_ret": round(med, 2),
-                "avg_pred": round(sum(r["pred"] for r in rows) / n, 2),
-                "best": {"ret": bi["hold"], "who": f"{bi['code']} {bi['year']}"},
-                "worst": {"ret": wi["hold"], "who": f"{wi['code']} {wi['year']}"}}
+        bi = max(rows, key=lambda r: r["hold"])
+        wi = min(rows, key=lambda r: r["hold"])
+        agg = {"n": n,
+               "hit": sum(1 for r in rows if r["hit"]["all"]),
+               "dir": sum(1 for r in rows if r["hit"]["dir"]),
+               "beat_only": sum(1 for r in rows if r["hit"]["beat"] and not r["hit"]["dir"]),
+               "same": sum(1 for r in rows if r["hit"]["same"]),
+               "avg_ret": round(sum(hs) / n, 2),
+               "median_ret": round(med, 2),
+               "avg_pred": round(sum(r["pred"] for r in rows) / n, 2),
+               "best": {"ret": bi["hold"], "who": f"{bi['code']} {bi['year']}"},
+               "worst": {"ret": wi["hold"], "who": f"{wi['code']} {wi['year']}"}}
+        if n == 1:
+            # 只有一条样本（按股票 × 年时每格就是那一年那一次抽签）：
+            # 把这一条的签 / 实际签 / 两条命中通道单独带出去，前端才能显示 ✓ / ✓优于预测 / ✗
+            r0 = rows[0]
+            agg["one"] = {"sign": r0["sign"], "actual": r0["actual"],
+                          "hold": r0["hold"], "pred": r0["pred"],
+                          "dir": bool(r0["hit"]["dir"]), "beat": bool(r0["hit"]["beat"]),
+                          "same": bool(r0["hit"]["same"]), "hit": bool(r0["hit"]["all"]),
+                          "year": r0["year"], "month": r0["month"]}
+        return agg
 
     buckets: dict = {}
     for r in judged:
@@ -677,19 +691,22 @@ def accuracy_scan(frames: dict, x: int, y: int, day: int, months: list[int] | No
                     a["rate"] = round(a["hit"] / a["n"] * 100, 1)
                     cells[str(k)] = a
             rows.append({"code": code, "total": t, "cells": cells})
-        # 默认就按「该票整体准确率」降序排 —— 这就是「按股票准确率最好排序」
-        rows.sort(key=lambda r: (-r["total"]["rate"], -r["total"]["n"]))
+        # 默认按「该票整体准确率」降序；样本 < 5 的票一律沉底（1/1 命中 = 100% 说明不了什么）
+        rows.sort(key=lambda r: (r["total"]["n"] < 5, -r["total"]["rate"], -r["total"]["n"]))
         return {"ok": bool(judged), "group": group, "axis": axis,
                 "cols": [str(c) for c in cols], "rows": rows, "total": tot,
                 "x": x, "y": y, "day": day, "months": months, "skipped": thin,
-                "note": (f"留一验证：每只票在同一月日内部做 leave-one-out（用除它以外的 "
-                         f"{min_n}+ 年样本算签，再看这一年的实际收益算不算兑现）。"
-                         f"矩阵是<b>行＝股票、列＝{'年份' if axis == 'year' else '月份'}</b>，"
-                         f"每格是该票在这一{'年' if axis == 'year' else '月'}里所有月份（1~12 月）"
-                         f"样本的准确率，最右是这只票的整体准确率，默认按它降序 —— 一行看完就知道"
+                "note": (f"按抽签规格对账：每条样本的历史签只用<b>该年之前</b>（同票、同月日）的样本算，"
+                         f"再拿当年实际签对账 —— 与自选股抽签卡「今年实际签 / 兑现率」同一口径，"
+                         f"既不含当年、也不看未来。矩阵是<b>行＝股票、列＝"
+                         f"{'年份' if axis == 'year' else '月份'}</b>，"
+                         + ("每格＝<b>该年那一次抽签是否兑现</b>（✓ / ✗，样本就是 1 条）。"
+                            if axis == "year" else
+                            "每格＝该票这一月<b>跨年</b>的命中率。")
+                         + f"最右是这只票的整体准确率，默认按它降序 —— 一行看完就知道"
                          f"「这只票的签在哪个{'年份' if axis == 'year' else '月份'}靠谱、整体靠不靠谱」。"
-                         f"命中＝方向对 或 实际 ≥ 其余样本的均值（与「今年兑现率」同一口径）。"
-                         f"每格样本 &lt; 5 的格子标「薄」，整体 &lt; 5 条的票也照排但在最后一列注明。")}
+                         f"命中＝方向对 或 实际 ≥ 历史均值。最早的 {min_n} 年因「之前样本不足」判不了，显示 —。"
+                         f"某一年整列消失＝那一年全池都没有可用窗口（本地 K 线缺口 / 停牌），不是 0 命中。")}
     return {"ok": bool(judged), "group": ("year" if group == "year" else "month"),
             "x": x, "y": y, "day": day, "months": months,
             "buckets": out, "total": tot, "skipped": thin,
