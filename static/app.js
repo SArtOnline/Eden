@@ -3777,6 +3777,101 @@ $('#seasonalX').onchange = loadSeasonal;
 $('#seasonalY').onchange = loadSeasonal;
 $('#seasonalMd').onchange = loadSeasonal;
 
+/* ---------------- 抽签准确率：按年 / 按月（留一验证） ---------------- */
+let ACC_ROWS = [];
+let ACC_TOTAL = null;
+
+function accSortKey(mode) {
+  if (mode === 'n') return (a, b) => (b.n - a.n) || (b.rate - a.rate);
+  if (mode === 'ret') return (a, b) => (Number(a.thin) - Number(b.thin)) || (b.avg_ret - a.avg_ret) || (b.n - a.n);
+  // 默认：准确率优先，样本 < 5 的一律沉底（1/1 = 100% 说明不了什么）
+  return (a, b) => (Number(a.thin) - Number(b.thin)) || (b.rate - a.rate) || (b.n - a.n);
+}
+
+function renderAcc() {
+  const rows = ACC_ROWS.slice().sort(accSortKey(($('#accSort') || {}).value || 'rate'));
+  const body = $('#accTable tbody');
+  if (!rows.length) {
+    body.innerHTML = '<tr><td colspan="12" class="muted">还没有结果，点右上「算准确率」</td></tr>';
+    return;
+  }
+  body.innerHTML = rows.map((r, i) => {
+    const pp = (v) => `<span class="${cls(v)}">${v > 0 ? '+' : ''}${v}%</span>`;
+    const rateCls = r.rate >= 50 ? 'up' : 'down';
+    return `<tr>
+      <td>${i + 1}. ${r.label}</td>
+      <td>${r.n}</td>
+      <td><b class="${rateCls}">${r.rate}%</b><span class="muted" style="font-size:11px"> ${r.hit}/${r.n}</span></td>
+      <td>${r.dir}</td>
+      <td>${r.beat_only}</td>
+      <td>${r.same}</td>
+      <td>${pp(r.avg_ret)}</td>
+      <td>${pp(r.median_ret)}</td>
+      <td>${pp(r.avg_pred)}</td>
+      <td title="${r.best.who}">${pp(r.best.ret)}</td>
+      <td title="${r.worst.who}">${pp(r.worst.ret)}</td>
+      <td class="muted" style="font-size:11px">${r.thin ? '样本薄' : ''}</td>
+    </tr>`;
+  }).join('');
+}
+
+function renderAccSummary() {
+  const t = ACC_TOTAL;
+  const box = $('#accSummary');
+  if (!t) { box.innerHTML = ''; return; }
+  const solid = ACC_ROWS.filter((r) => !r.thin);
+  const byRate = solid.slice().sort((a, b) => b.rate - a.rate);
+  const best = byRate[0], worst = byRate[byRate.length - 1];
+  const met = (k, v, tone) => `<div class="metric"><div class="k">${k}</div><div class="v ${tone || ''}" style="font-size:15px">${v}</div></div>`;
+  box.innerHTML = [
+    met('判定的样本（票×年）', t.n),
+    met('总准确率', `${t.rate}%`, t.rate >= 50 ? 'up' : 'down'),
+    met('方向对 / 优于预测', `${t.dir} / ${t.beat_only}`),
+    met('同签命中', `${t.same}（${t.n ? (t.same / t.n * 100).toFixed(1) : 0}%）`),
+    met('实际均值 / 中位', `${t.avg_ret > 0 ? '+' : ''}${t.avg_ret}% / ${t.median_ret > 0 ? '+' : ''}${t.median_ret}%`),
+    best ? met(`最准：${best.label}`, `${best.rate}%<span class="muted" style="font-size:11px"> ${best.n} 条 · 均值 ${best.avg_ret > 0 ? '+' : ''}${best.avg_ret}%</span>`, 'up') : '',
+    worst ? met(`最不准：${worst.label}`, `${worst.rate}%<span class="muted" style="font-size:11px"> ${worst.n} 条 · 均值 ${worst.avg_ret > 0 ? '+' : ''}${worst.avg_ret}%</span>`, 'down') : '',
+  ].join('');
+}
+
+async function loadAcc() {
+  const btn = $('#accBtn');
+  const group = ($('#accGroup') || {}).value || 'year';
+  const x = Math.max(0, Math.min(parseInt($('#accX').value || '0', 10) || 0, 20));
+  const y = Math.max(0, Math.min(parseInt($('#accY').value || '3', 10) || 0, 20));
+  const md = ($('#accMd').value || '').trim();
+  if (x + y === 0) { toast('x 和 y 不能同时为 0'); return; }
+  btn.disabled = true; btn.textContent = '算…';
+  try {
+    const r = await api(`/api/seasonal/accuracy?x=${x}&y=${y}&group=${group}${md ? '&md=' + encodeURIComponent(md) : ''}`);
+    if (!r || r.ok === false) {
+      ACC_ROWS = []; ACC_TOTAL = null;
+      renderAcc(); renderAccSummary();
+      $('#accNote').innerHTML = (r && r.error) || '算不了';
+      return;
+    }
+    ACC_ROWS = r.buckets || [];
+    ACC_TOTAL = r.total || null;
+    const stale = r.data_last && r.data_last !== r.today
+      ? ` · <b style="color:#e0b34d">本地 K 线最新到 ${r.data_last}</b>` : '';
+    $('#accMeta').innerHTML = `（${r.md} · 前 ${r.x} 天买 → 后 ${r.y} 天卖 · ${group === 'year' ? '按年' : '按月'} · ${r.codes} 只 · 判了 ${ACC_TOTAL ? ACC_TOTAL.n : 0} 条，跳过 ${r.skipped} 条样本不足${stale}）`;
+    renderAccSummary(); renderAcc();
+    $('#accNote').innerHTML = (r.note || '').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+      + '<br><b style="color:#e0b34d">准确率高 ≠ 能赚钱</b>：命中含「优于预测」这条通道，'
+      + '预测本来就亏（历史均值为负）时，实际亏得更少也算命中。判断能不能买，必须同时看'
+      + '「实际均值 / 实际中位」两列，别只看准确率。';
+  } catch (e) {
+    ACC_ROWS = []; ACC_TOTAL = null; renderAcc(); renderAccSummary();
+    $('#accNote').textContent = `算不了：${e.message || e}`;
+  } finally {
+    btn.disabled = false; btn.textContent = '算准确率';
+  }
+}
+
+$('#accBtn').onclick = loadAcc;
+$('#accSort').onchange = renderAcc;
+$('#accGroup').onchange = () => { ACC_ROWS = []; ACC_TOTAL = null; renderAcc(); renderAccSummary(); loadAcc(); };
+
 /* ---------------- 自动抽：未来 N 天 × 持有 y 天，全扫一遍挑签最好的 ---------------- */
 let AUTOPICK_ROWS = [];
 let AUTOPICK_POOL = [];

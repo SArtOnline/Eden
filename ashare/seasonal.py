@@ -495,3 +495,159 @@ def scan_best_windows(df: pd.DataFrame, start, days: int = 30, y_max: int = 15,
                  "锚点平均偏移能看出这件事）；每个组合仍是历史频率，不是预测，"
                  "而且这是从上百个组合里挑出来的最优值，本身带选择性偏差。"),
     }
+
+
+# ------------------------------------------------- 抽签准确率：留一验证（按年 / 按月）
+# 「验证一个签准不准」不能拿同一批样本既当尺子又当被测对象，所以这里用留一法（leave-one-out）：
+# 对每一条样本（某只票、某年某月的窗口），用**除了它以外**的同票同月日样本算签，再看这一条算不算兑现。
+# 这样每条样本都有一条「事前可得」的签，命中与否才是真的可检验，而不是自己验自己。
+
+_MDAYS = (31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+
+
+def _clamp_day(month: int, day: int) -> int:
+    """2 月 31 日这类不存在的日期夹到该月最后一天，否则那个月会整月没有锚点。"""
+    return max(1, min(int(day), _MDAYS[max(1, min(month, 12)) - 1]))
+
+
+def anchors_multi(df: pd.DataFrame, day: int, months: list[int],
+                  tol_days: int = 7) -> dict[int, dict[int, int]]:
+    """一次遍历取出「多个月份 × 每年最接近该月 day 的交易日」，返回 {month: {year: idx}}。
+
+    同月内比较日期差，所以 12-31 不会被 01-01 抢走；day 超月长时按该月月末算。
+    """
+    want = sorted(set(months))
+    clamp = {m: _clamp_day(m, day) for m in want}
+    best: dict[int, dict[int, tuple[int, int]]] = {m: {} for m in want}
+    for i, ds in enumerate(df["date"].astype(str).tolist()):
+        if len(ds) < 10:
+            continue
+        try:
+            y, m, d = int(ds[0:4]), int(ds[5:7]), int(ds[8:10])
+        except ValueError:
+            continue
+        cd = clamp.get(m)
+        if cd is None:
+            continue
+        gap = abs(d - cd)
+        if gap > tol_days:
+            continue
+        cur = best[m].get(y)
+        if cur is None or gap < cur[0]:
+            best[m][y] = (gap, i)
+    return {m: {y: idx for y, (gap, idx) in bk.items()} for m, bk in best.items()}
+
+
+def md_samples(df: pd.DataFrame, x: int, y: int, anchors: dict[int, int],
+               max_bar_gap: int = 12) -> list[dict]:
+    """按指定锚点取样本（与 seasonal_stats 的 rows 同一套窗口/停牌/边界检查）。"""
+    if df is None or len(df) < x + y + 6:
+        return []
+    d = df.sort_values("date").reset_index(drop=True)
+    dates = d["date"].astype(str).tolist()
+    close = pd.to_numeric(d["close"], errors="coerce")
+    out: list[dict] = []
+    for yr in sorted(anchors):
+        i = anchors[yr]
+        b, s = i - x, i + y
+        if b < 0 or s >= len(d):
+            continue
+        try:
+            wd = [datetime.strptime(dates[k], "%Y-%m-%d") for k in range(b, s + 1)]
+        except ValueError:
+            continue
+        if max((wd[k + 1] - wd[k]).days for k in range(len(wd) - 1)) > max_bar_gap:
+            continue
+        c0, c2 = float(close[b]), float(close[s])
+        if not (c0 and c2):
+            continue
+        out.append({"year": yr, "anchor": dates[i], "buy_date": dates[b], "sell_date": dates[s],
+                    "hold": round(_pct(c2, c0), 2)})
+    return out
+
+
+def accuracy_scan(frames: dict, x: int, y: int, day: int, months: list[int] | None = None,
+                  group: str = "year", min_n: int = 3, tol_days: int = 7,
+                  max_bar_gap: int = 12) -> dict:
+    """留一验证：每只票每个月日分组内部做 leave-one-out，判每条样本是否兑现。
+
+    命中口径与页面上的「今年兑现率」完全一致：`hit["all"]` = 方向对 或 实际 ≥ 其余样本的均值。
+    分组：group='year' → 按年份（months 只用当前 md 的月）；group='month' → 按月份（扫 1~12 月）。
+    """
+    months = [int(m) for m in (months or range(1, 13))]
+    months = [m for m in months if 1 <= m <= 12]
+    judged: list[dict] = []
+    thin = 0          # 样本不够（留一后不足 3 年）而无法判定的条目数
+    for code, df in frames.items():
+        if df is None or len(df) < x + y + 6:
+            continue
+        d = df.sort_values("date").reset_index(drop=True)
+        anc = anchors_multi(d, day, months, tol_days)
+        for m in months:
+            arr = md_samples(d, x, y, anc.get(m, {}), max_bar_gap)
+            if len(arr) < 2:
+                continue
+            holds = [a["hold"] for a in arr]
+            for k, a in enumerate(arr):
+                others = holds[:k] + holds[k + 1:]
+                n = len(others)
+                if n < min_n:
+                    thin += 1
+                    continue
+                avg = sum(others) / n
+                wr = sum(1 for v in others if v > 0) / n
+                hist = sign_of(n, avg, wr)
+                if hist.get("key") == "na":
+                    thin += 1
+                    continue
+                act = sign_of_actual(a["hold"])
+                hit = hit_of(hist, act, a["hold"], avg)
+                judged.append({"code": code, "year": a["year"], "month": m,
+                               "hold": a["hold"], "pred": round(avg, 2),
+                               "sign": hist["label"], "actual": act["label"], "hit": hit})
+
+    def _agg(rows: list[dict]) -> dict | None:
+        n = len(rows)
+        if not n:
+            return None
+        hs = [r["hold"] for r in rows]
+        srt = sorted(hs)
+        med = srt[n // 2] if n % 2 else (srt[n // 2 - 1] + srt[n // 2]) / 2
+        bi = max(rows, key=lambda r: r["hold"])
+        wi = min(rows, key=lambda r: r["hold"])
+        return {"n": n,
+                "hit": sum(1 for r in rows if r["hit"]["all"]),
+                "dir": sum(1 for r in rows if r["hit"]["dir"]),
+                "beat_only": sum(1 for r in rows if r["hit"]["beat"] and not r["hit"]["dir"]),
+                "same": sum(1 for r in rows if r["hit"]["same"]),
+                "avg_ret": round(sum(hs) / n, 2),
+                "median_ret": round(med, 2),
+                "avg_pred": round(sum(r["pred"] for r in rows) / n, 2),
+                "best": {"ret": bi["hold"], "who": f"{bi['code']} {bi['year']}"},
+                "worst": {"ret": wi["hold"], "who": f"{wi['code']} {wi['year']}"}}
+
+    buckets: dict = {}
+    for r in judged:
+        buckets.setdefault(r["year"] if group == "year" else r["month"], []).append(r)
+    out: list[dict] = []
+    for k in sorted(buckets):
+        a = _agg(buckets[k])
+        if not a:
+            continue
+        a["rate"] = round(a["hit"] / a["n"] * 100, 1)
+        a["key"] = str(k)
+        a["label"] = (f"{k} 年" if group == "year" else f"{k} 月")
+        a["thin"] = a["n"] < 5
+        out.append(a)
+
+    tot = _agg(judged)
+    if tot:
+        tot["rate"] = round(tot["hit"] / tot["n"] * 100, 1)
+    return {"ok": bool(judged), "group": ("year" if group == "year" else "month"),
+            "x": x, "y": y, "day": day, "months": months,
+            "buckets": out, "total": tot, "skipped": thin,
+            "note": (f"留一验证：每只票在同一月日内部做 leave-one-out（用除它以外的 "
+                     f"{min_n}+ 年样本算签，再看这一年的实际收益算不算兑现），"
+                     f"命中＝方向对 或 实际 ≥ 其余样本的均值（与「今年兑现率」同一口径）。"
+                     f"样本 &lt; {min_n + 1} 年、或留一后不足 {min_n} 年的组合判不了，已跳过 "
+                     f"{thin} 条。默认按准确率排序，样本 &lt; 5 的分组沉底（1/1 命中 = 100% 不说明问题）。")}

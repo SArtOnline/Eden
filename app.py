@@ -1276,6 +1276,66 @@ def api_seasonal():
                             f"统计口径＝每年取最接近该月日的交易日，前 {x} 天买入、后 {y} 天卖出。"}), 200
 
 
+# ---------------------------------------------------------------- 抽签准确率（留一验证）
+@app.route("/api/seasonal/accuracy")
+def api_seasonal_accuracy():
+    """按年 / 按月统计抽签准确率，留一验证，默认按准确率排序。
+
+    参数：codes、x、y、md、group=year|month、min_n（留一后至少几年才判，默认 3）。
+    """
+    codes = [c.strip() for c in (request.args.get("codes") or "").split(",") if c.strip()]
+    if not codes:
+        codes = [r["code"] for r in load_watch()]
+    if not codes:
+        return jsonify({"ok": False, "buckets": [], "error": "自选股是空的，先在行情页「＋ 加入自选」几只"}), 200
+    try:
+        x = max(0, min(int(request.args.get("x") or 0), 20))
+        y = max(0, min(int(request.args.get("y") or 3), 20))
+    except ValueError:
+        x, y = 0, 3
+    if x + y < 1:
+        return jsonify({"ok": False, "buckets": [], "error": "x 和 y 不能同时为 0"}), 200
+    group = "month" if (request.args.get("group") or "").lower().startswith("m") else "year"
+    try:
+        min_n = max(3, min(int(request.args.get("min_n") or 3), 10))
+    except ValueError:
+        min_n = 3
+    today = datetime.now()
+    month, day = today.month, today.day
+    md = (request.args.get("md") or "").strip()
+    if md:
+        try:
+            mm, dd = md.split("-")[:2]
+            month, day = int(mm), int(dd)
+            if not (1 <= month <= 12 and 1 <= day <= 31):
+                month, day = today.month, today.day
+        except Exception:  # noqa: BLE001
+            pass
+
+    frames, last_dates = {}, []
+    for c in codes[:40]:
+        df = _local_df(c)
+        if df is None:
+            continue
+        frames[c] = df
+        try:
+            last_dates.append(str(df["date"].astype(str).iloc[-1])[:10])
+        except Exception:  # noqa: BLE001
+            pass
+    if not frames:
+        return jsonify({"ok": False, "buckets": [], "error": "本地没有这些票的缓存，先去行情页补一次数据"}), 200
+
+    months = [month] if group == "year" else list(range(1, 13))
+    try:
+        r = sea.accuracy_scan(frames, x, y, day, months, group, min_n=min_n)
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "buckets": [], "error": f"算不了：{str(e)[:120]}"}), 200
+    r.update({"md": f"{month:02d}-{day:02d}", "codes": len(frames),
+              "data_last": Counter(last_dates).most_common(1)[0][0] if last_dates else None,
+              "today": today.strftime("%Y-%m-%d"), "clock": today.strftime("%H:%M")})
+    return jsonify(r), 200
+
+
 # ---------------------------------------------------------------- 关系链图谱（自选股）
 _CM_CACHE: dict = {}
 
